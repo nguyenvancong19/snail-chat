@@ -1,5 +1,6 @@
 'use client';
 
+import { CustomerMemory } from './chat-memory.jsx';
 import { ListPagination, listPageSize, useListPage } from './list-pagination.jsx';
 
 import { useDisplayLocale } from '../lib/display-locale.jsx';
@@ -736,8 +737,9 @@ function ActivityDetail({ item, channel, kind, save, activityVersion, templateRe
     <CommentThread {...{item,channel,save,activityVersion,focus,onHandled}}/>
   </section>;
   return <section className="card inbox-detail" aria-label={t('conversations')}>
-    <header className="inbox-detail-header"><PageAvatar channel={channel}/>
-      <div><h2>{item.author}</h2><small>{channel.name} · PSID {item.senderId}</small></div>
+    <header className="inbox-detail-header" style={{flexWrap:'wrap'}}><PageAvatar channel={channel}/>
+      <div style={{minWidth:100}}><h2>{item.author}</h2><small>{channel.name} · PSID {item.senderId}</small></div>
+      {!!channel.memory?.days&&<CustomerMemory key={channel.id+":"+item.senderId} channel={channel} sender={item.senderId} name={item.author}/>}
       <Chip status={item.status}>{copy(activityLabels[item.status])}</Chip>
     </header>
     <ThreadMessages key={item.channelId+':'+item.senderId} {...{item,channel,save,templateRevision,focus,openPlans}} revision={activityVersion}/>

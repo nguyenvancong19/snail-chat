@@ -2,7 +2,8 @@ import { workDetails, workOverview } from '../shops/work-activity.mjs';
 import { pageNumber, pageSize } from '../db/pagination.mjs';
 import { ownerOnly } from '../shops/tenant.mjs';
 import { listAlertSounds, readAlertSound, resetAlertSound, soundKind, soundUploadLimit, toggleAlertSound, uploadAlertSound } from '../shops/alert-sounds.mjs';
-import { requirePlanFeature } from '../billing/plan-features.mjs';
+import { configureMemory, memoryView, updateNote } from '../ai/chat-memory.mjs';
+import { requirePlanFeature, requireAgentFeature } from '../billing/plan-features.mjs';
 import { Controller, Delete, Get, Param, Patch, Post, Query, Req, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { openPageEvents } from '../shops/page-events.mjs';
@@ -29,6 +30,36 @@ export class WorkspaceController {
   @Get('bootstrap')
   async bootstrap(@Req() req: AppRequest, @Res() res: Response) {
     return json(res, 200, await bootstrap(req.actor, req.get('x-shop-id'), req.get('x-snailchat-account-list')==='paged'));
+  }
+
+  private async memoryChannel(req: AppRequest, id: string, edit=false) {
+    if(edit)ownerOnly(req.actor);
+    await requireAgentFeature(req.actor.currentShop.id);
+    await requirePlanFeature(req.actor.currentShop.id,'messages');
+    const channel=await access(req.actor,string(id,50,{required:true}),'chat:read');
+    ensure(channel.platform==='fb',400,'Bộ nhớ chỉ dùng cho Messenger.');
+    return channel;
+  }
+
+  @Post('agent/memory/settings')
+  async memorySettings(@Req() req: AppRequest) {
+    const body=await jsonBody(req,4096);
+    return configureMemory(await this.memoryChannel(req,body.channel,true),body);
+  }
+
+  @Get('agent/memory')
+  async customerMemory(@Req() req: AppRequest,@Res() res: Response,@Query('channel') id: string,@Query('sender') sender: string) {
+    const channel=await this.memoryChannel(req,id);
+    const result=await memoryView(channel,string(sender,40,{required:true}));
+    return json(res,200,result);
+  }
+
+  @Post('agent/memory')
+  async changeMemory(@Req() req: AppRequest) {
+    const body=await jsonBody(req,8192);
+    const channel=await this.memoryChannel(req,body.channel,true);
+    ensure(Number.isInteger(body.revision),400,'Hãy mở lại bộ nhớ.');
+    return updateNote(channel,string(body.sender,40,{required:true}),body);
   }
 
   @Get('shop/work-activity')

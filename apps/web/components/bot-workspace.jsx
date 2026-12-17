@@ -1,5 +1,6 @@
 'use client';
 
+import { MemorySettings } from './chat-memory.jsx';
 import { AgentUsage, DailyAgentUsage, useAgentUsage } from './agent-usage.jsx';
 import { TokenWallet } from './billing.jsx';
 import { planDisplayName } from '../lib/locale.js';
@@ -275,6 +276,7 @@ function FacebookAgentSettings({channel,save,orderManagement}){
   const [files,setFiles]=useState(null);
   const hasGeneralFile=files?.some(({purpose})=>purpose==='general')??null;
   return <>
+    <MemorySettings channel={channel} save={save}/>
     <AgentDocuments channel={channel} onFilesChange={setFiles} hasLegacyGuide={!!legacyAgentGuide(channel).trim()}/>
     <UnifiedAgentForm channel={channel} save={save} orderManagement={orderManagement} hasGeneralFile={hasGeneralFile}/>
   </>;

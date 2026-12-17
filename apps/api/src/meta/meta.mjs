@@ -1,3 +1,5 @@
+import { recall } from '../ai/chat-memory.mjs';
+import { skipRepeat } from '../ai/memory-context.mjs';
 import { recordWorkEvent, workActor } from '../shops/work-activity.mjs';
 import { pageSize } from '../db/pagination.mjs';
 import { agentCanAnswer, agentTakeoverNote } from '../workspace/inbox-workflow.mjs';
@@ -1101,14 +1103,18 @@ export async function replyTick(messaging=false) {
     }
     if(conversationEnabled&&item.automatic&&!orderLookup&&!catalogLookup&&(item.conversation_ai||item.sales_ai)){
       const policy=withoutFaqs(c.message_bot_policy,entitled);
-      const history=await all(`SELECT text,reply,created,sales_sku FROM inbox_messages WHERE channel_id=$1 AND sender_id=$2
-        AND id<>$3 AND created<=$4 AND created>$5
-        ORDER BY (remote_id=$6) DESC NULLS LAST,created DESC,id DESC LIMIT 4`,
-      c.id,item.sender_id,item.id,item.created,item.created-10*60_000,item.inbound_quote_mid);
-      const outbound=await all(`SELECT '' AS text,text AS reply,created,sales_sku FROM messenger_page_messages
-        WHERE channel_id=$1 AND recipient_id=$2 AND created<=$3 AND created>$4 ORDER BY created DESC LIMIT 3`,
-      c.id,item.sender_id,item.created,item.created-10*60_000);
-      const currentDecision=decideBotReply(policy,item.text,{context:history[0]?.text});
+      const recalled=await recall(c,item).catch(error=>{
+        console.warn('Memory read',error.code??error.name);
+        return null;
+      });
+      const {history:turns=[],context='',memory}=recalled??{};
+      const history=turns.toReversed().filter(r=>r.created>item.created-600000);
+      const prompt={context,history:turns,memory};
+      const currentMemory=async()=>!recalled||!!await get(`SELECT 1 FROM messenger_contacts t JOIN channels c ON c.id=t.channel_id
+        WHERE t.channel_id=$1 AND t.sender_id=$2 AND t.memory_revision=$3 AND c.shop_id=$4 AND c.memory_days=$5
+          AND c.memory_staff=$6 AND c.memory_preferences=$7 AND c.memory_delivery=$8 AND c.memory_since=$9`,
+        c.id,item.sender_id,recalled.revision,c.shop_id,c.memory_days,c.memory_staff,c.memory_preferences,c.memory_delivery,c.memory_since);
+      const currentDecision=decideBotReply(policy,item.text,{context:history.find(r=>r.text)?.text});
       if(currentDecision.action==='blocked')return finish('review');
       if(agent){
         let result;
@@ -1117,8 +1123,13 @@ export async function replyTick(messaging=false) {
           if(!automationAllowed(plan,item.created))return finish('review',automationPauseNote(plan));
           const tracking=c.page_purpose==='sales'&&plan.order_management&&await shipmentCustomerReply(c.id,item.sender_id,item.text,history);
           result=tracking?{action:'reply',reply:tracking}:
-            await runSalesAgent(c,policy,item.text,{context:history[0]?.text,
-              history:[...history,...outbound].sort((a,b)=>a.created-b.created)});
+            await runSalesAgent(c,policy,item.text,prompt);
+          if(!await currentMemory())return finish('review','Bộ nhớ vừa thay đổi.');
+          if(!tracking&&result?.action==='reply'&&!memory?.note){
+            const known=Object.fromEntries(Object.entries(memory?.facts??{}).filter(([,fact])=>!fact.sku||fact.sku===result.sku));
+            result.reply=skipRepeat(result.reply,known);
+            if(!result.reply)return finish('review','Agent cần đối chiếu thông tin khách đã cung cấp.');
+          }
         }catch(error){
           return finish('review',error instanceof AppError?error.message:
             'AI agent chưa xử lý được tin nhắn. Shop có thể trả lời thủ công.');
@@ -1168,11 +1179,11 @@ export async function replyTick(messaging=false) {
       }else{
         let semantic;
         try{
-          semantic=await understandConversation(c,policy,item.text,{context:history[0]?.text,
-            history:[...history,...outbound].sort((a,b)=>a.created-b.created),manualOnly:policy.conversationAi!=='auto'});
+          semantic=await understandConversation(c,policy,item.text,{...prompt,manualOnly:policy.conversationAi!=='auto'});
         }catch{
           if(!item.reply||policy.conversationAi==='review')return finish('review','AI chưa xử lý được tin nhắn. Shop có thể trả lời thủ công.');
         }
+        if(!await currentMemory())return finish('review','Bộ nhớ vừa thay đổi.');
         if(semantic?.abstain)return finish('review');
         if(semantic){
           const updated=await run(`UPDATE inbox_messages m SET bot_category=$3,bot_suggestion=$4

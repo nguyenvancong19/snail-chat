@@ -18,6 +18,8 @@ export function orderCommand(text) {
   if(buy)return {kind:'buy',sku:buy[1].toUpperCase(),quantity:Number(buy[2]??1)};
   const quote=/^(?:giá|gia|báo giá|bao gia)\s+([a-z0-9_-]{1,50})$/iu.exec(command);
   if(quote&&!/^(?:bao|nhieu|sao|la|bn)$/i.test(quote[1]))return {kind:'quote',sku:quote[1].toUpperCase()};
+  const reuse=/^(?:dùng lại|dung lai)\s+([a-f0-9]{16})$/iu.exec(command);
+  if(reuse)return {kind:'details',reuse:reuse[1].toUpperCase()};
   const confirm=/^(?:xác nhận|xac nhan)\s+([a-f0-9]{16})$/iu.exec(command);
   if(confirm)return {kind:'confirm',code:confirm[1].toUpperCase()};
   const track=/^(?:tra đơn|tra don)\s+([a-f0-9]{16})$/iu.exec(command);
@@ -97,6 +99,21 @@ export async function currentOrderItems(channelId,items){
   });
 }
 
+// Read the most recent eligible order locally, never put its delivery fields in the model prompt.
+async function priorDelivery(channelId,senderId,now){
+  return get(`SELECT o.customer,o.phone,o.address FROM shop_orders o JOIN channels c ON c.id=o.channel_id
+    JOIN messenger_contacts t ON t.channel_id=o.channel_id AND t.sender_id=o.sender_id
+    WHERE o.channel_id=$1 AND o.sender_id=$2 AND c.memory_days>0 AND c.memory_delivery
+      AND o.status<>'cancelled' AND o.archived_at IS NULL AND o.created<=$3
+      AND o.created>GREATEST(c.memory_since,t.memory_since,$3::bigint-c.memory_days::bigint*86400000)
+    ORDER BY o.created DESC,o.code DESC LIMIT 1`,channelId,senderId,now);
+}
+async function deliveryPrompt(channelId,senderId,code,now,original){
+  const previous=await priorDelivery(channelId,senderId,now);
+  if(!previous)return original;
+  return original+'\nNếu nhận hàng như đơn gần nhất (SĐT kết thúc bằng '+previous.phone.slice(-3)+'), chỉ cần gửi DÙNG LẠI '+code+'.';
+}
+
 async function startMultiOrder(channelId,senderId,items,now){
   if(!items.length||items.length>12||new Set(items.map(({sku})=>sku)).size!==items.length||
     items.some(({quantity})=>!Number.isInteger(quantity)||quantity<1||quantity>99)){
@@ -116,8 +133,9 @@ async function startMultiOrder(channelId,senderId,items,now){
     expires=excluded.expires,items=excluded.items,customer=excluded.customer,phone=excluded.phone,address=excluded.address`,
   channelId,senderId,code,first.sku,first.quantity,first.unit_price,now+draftLifetime,JSON.stringify(cart),
   previous?.customer??null,previous?.phone??null,previous?.address??null);
-  return previous?.customer?multiRecap(cart,code):
-    'Shop đã ghi nhận cùng một đơn:\n'+lineSummary(cart)+'\nBạn gửi Họ tên | Số điện thoại | Địa chỉ để shop lên đơn và giao đúng nơi nhé.';
+  if(previous?.customer)return multiRecap(cart,code);
+  return deliveryPrompt(channelId,senderId,code,now,
+    'Shop đã ghi nhận cùng một đơn:\n'+lineSummary(cart)+'\nBạn gửi Họ tên | Số điện thoại | Địa chỉ để shop lên đơn và giao đúng nơi nhé.');
 }
 
 function multiRecap(items,code){
@@ -238,7 +256,7 @@ export async function orderReply(channelId,senderId,text,templates,cases=[],comm
       code=excluded.code,sku=excluded.sku,quantity=excluded.quantity,unit_price=excluded.unit_price,
       expires=excluded.expires,items=NULL,customer=NULL,phone=NULL,address=NULL`,
       channelId,senderId,code,product.sku,command.quantity,product.price,now+draftLifetime);
-    return response;
+    return deliveryPrompt(channelId,senderId,code,now,response);
   }
 
   if(command.kind==='confirm'){
@@ -264,6 +282,12 @@ export async function orderReply(channelId,senderId,text,templates,cases=[],comm
   const product={sku:first.sku,name:first.name,price:first.unit_price,in_stock:true};
   const updatedItems=multi?JSON.stringify(items):null;
   if(command.kind==='details'){
+    if(command.reuse){
+      if(command.reuse!==draft.code)return reply('invalidCode',{});
+      const prior=await priorDelivery(channelId,senderId,now);
+      if(!prior)return reply('missingDetails',{});
+      command={...command,parts:[prior.customer,prior.phone,prior.address]};
+    }
     const [customer,rawPhone,address]=command.parts;
     const phone=canonicalPhone(rawPhone);
     if(command.parts.length!==3||customer.length<2||customer.length>100||!phone||

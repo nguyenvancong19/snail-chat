@@ -1,3 +1,4 @@
+import { memoryTick } from '../ai/chat-memory.mjs';
 import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { activateScheduledPlans } from '../billing/plan-changes.mjs';
 import { syncGhnOrders } from '../orders/ghn-auto.mjs';
@@ -7,6 +8,8 @@ import { checkDueChannels, privateCommentAiTick, queueEnabled, refreshInstagram,
 
 @Injectable()
 export class QueueService implements OnModuleInit, OnModuleDestroy {
+  private memoryTimer?: ReturnType<typeof setInterval>;
+  private memoryWork?: Promise<unknown>;
   private healthTimer?: ReturnType<typeof setInterval>;
   private healthWork?: Promise<unknown>;
   private privateAiTimer?: ReturnType<typeof setInterval>;
@@ -35,6 +38,11 @@ export class QueueService implements OnModuleInit, OnModuleDestroy {
     billingTick();
     this.billingTimer=setInterval(billingTick,5000);
     if (!queueEnabled) return;
+    this.memoryTimer=setInterval(()=>{
+      if(this.memoryWork)return;
+      this.memoryWork=memoryTick().catch(error=>console.warn('Memory job',error.code??error.name))
+        .finally(()=>{this.memoryWork=undefined;});
+    },10000);
     const check=()=>{
       if(this.healthWork)return;
       this.healthWork=checkDueChannels().catch(error=>console.error('Meta health:',error.code??error.name))
@@ -81,6 +89,7 @@ export class QueueService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleDestroy() {
+    clearInterval(this.memoryTimer);
     clearInterval(this.healthTimer);
     clearInterval(this.billingTimer);
     clearInterval(this.timer);
@@ -89,7 +98,7 @@ export class QueueService implements OnModuleInit, OnModuleDestroy {
     clearInterval(this.commentSyncTimer);
     clearInterval(this.cleanupTimer);
     clearInterval(this.ghnTimer);
-    await Promise.allSettled([this.healthWork,this.billingWork,this.privateAiWork,this.work, this.messageWork, this.commentSyncWork, this.cleanupWork, this.ghnWork]);
+    await Promise.allSettled([this.memoryWork,this.healthWork,this.billingWork,this.privateAiWork,this.work, this.messageWork, this.commentSyncWork, this.cleanupWork, this.ghnWork]);
     await stopPageEvents();
     await db.end();
   }
@@ -102,6 +111,9 @@ export class QueueService implements OnModuleInit, OnModuleDestroy {
     await run('DELETE FROM password_resets WHERE expires<$1', now);
     await run('DELETE FROM email_verifications WHERE expires<$1', now);
     await run('DELETE FROM login_attempts WHERE expires<$1', now);
+    await run('DELETE FROM conversation_memories WHERE expires<=$1',now);
+    await run(`UPDATE messenger_contacts t SET memory_note=NULL,memory_note_at=NULL,memory_revision=memory_revision+1
+      FROM channels c WHERE t.channel_id=c.id AND t.memory_note IS NOT NULL AND t.memory_note_at<=$1::bigint-c.memory_days::bigint*86400000`,now);
     await refreshInstagram();
   }
 }

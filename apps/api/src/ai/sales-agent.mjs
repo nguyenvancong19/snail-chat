@@ -1,3 +1,4 @@
+import { memoryInstruction, skipRepeat } from './memory-context.mjs';
 import { activeAiConfig } from './settings.mjs';
 import { agentDocuments } from './agent-documents.mjs';
 import { all, throttle } from '../db/store.mjs';
@@ -120,13 +121,13 @@ function relevantExcerpt(content,terms,limit){
   return excerpts.sort((a,b)=>a.index-b.index).map(part=>part.value).join('\n');
 }
 
-export async function runSalesAgent(channel,policy,text,{context='',history=[],type='message',resolvePhoto}={}){
+export async function runSalesAgent(channel,policy,text,{context='',history=[],memory,type='message',resolvePhoto}={}){
   const salesPage=channel.page_purpose==='sales';
   const comment=policy.unifiedAgent&&type==='comment';
   const normalized=words(text);
   if(comment&&declinesMessage(normalized))return {action:'ignore'};
   const config=await activeAiConfig();
-  const query=[text,context,...history.flatMap(({text,reply,sales_sku})=>[text,reply,sales_sku])].filter(Boolean).join(' ').slice(0,6000);
+  const query=[text,context,...history.toReversed().flatMap(({text,reply,sales_sku})=>[text,reply,sales_sku])].filter(Boolean).join(' ').slice(0,6000);
   const products=salesPage?await all(`SELECT sku,name,price,in_stock,description,jsonb_array_length(detail_images) AS detail_count FROM catalog_products
     WHERE channel_id=$1 ORDER BY (strpos(lower($2),lower(sku))>0) DESC,
     (strpos(lower($2),lower(name))>0) DESC,sku`,channel.id,query):[];
@@ -181,7 +182,7 @@ export async function runSalesAgent(channel,policy,text,{context='',history=[],t
   ].join(' ');
   const terms=contextTerms([text,context,likelySku].filter(Boolean).join(' '));
   const prioritySkus=new Set([...direct.map(({sku})=>sku),...matchingProducts(products,context).map(({sku})=>sku),
-    ...history.flatMap(turn=>[turn.sales_sku,...matchingProducts(products,[turn.text,turn.reply].join(' ')).map(({sku})=>sku)]),
+    ...history.slice(-8).flatMap(turn=>[turn.sales_sku,...matchingProducts(products,[turn.text,turn.reply].join(' ')).map(({sku})=>sku)]),
     ...(productContext?.captionSkus??[]),productContext?.photoSku,likelySku].filter(Boolean));
   const ranked=products.map(product=>({product,score:relevance(product.name+' '+product.description,terms)}))
     .sort((a,b)=>Number(prioritySkus.has(b.product.sku))-Number(prioritySkus.has(a.product.sku))||b.score-a.score);
@@ -193,17 +194,26 @@ export async function runSalesAgent(channel,policy,text,{context='',history=[],t
     trainingDocuments:documents.map(({filename,purpose,content})=>({filename,purpose,
       content:relevantExcerpt(cleanGuide(content),terms,1300)})),
     shopFacts:facts,productContext,currentSkuHint:likelySku,pageKnowledge:relevantExcerpt(channel.page_knowledge??'',terms,1800),
-    purpose:channel.page_purpose,type,text:redactConversation(text),context:redactConversation(context),
-    history:history.map(({text,reply,sales_sku})=>({customer:redactConversation(text),page:isPublicInvitation(reply)?'':redactConversation(reply),sku:sales_sku??null})),
+    purpose:channel.page_purpose,type,memory,text:redactConversation(text),context:redactConversation(context),
+    history:history.map(({text,reply,sales_sku,role,created})=>({role,created,customer:redactConversation(text),page:isPublicInvitation(reply)?'':redactConversation(reply),sku:sales_sku??null})),
     faqs:policy.rules.filter((rule)=>rule.type==='faq'&&rule.enabled!==false).slice(0,25)
       .map(({name,reply})=>({question:name,reply})),
     catalog,
   });
   const generate=async(prompt)=>{
-    try{return await completeJson({...config,shopId:channel.shop_id},prompt,input,650);}
+    try{return await completeJson({...config,shopId:channel.shop_id},memory?prompt+" "+memoryInstruction:prompt,input,650);}
     catch(error){if(!clearProductQuestion)throw error;return null;}
   };
   let result=await generate(instruction);
+  if(memory&&!memory.note&&result?.action==='reply'&&typeof result.reply==='string'){
+    const fields=Object.fromEntries(Object.entries(memory.facts??{}).filter(([,f])=>!f.sku||f.sku===result.sku));
+    if(!skipRepeat(result.reply,fields)){
+      const revised=await generate(instruction+' Câu vừa soạn hỏi lại dữ liệu có trong memory.facts. Tiếp nối bằng tư vấn trực tiếp, chỉ trả action reply hoặc handoff.');
+      if(revised?.action!=='reply'||typeof revised.reply!=='string'||!skipRepeat(revised.reply,fields))
+        return handoff('Agent chưa xác định được thông tin còn thiếu.');
+      result=revised;
+    }
+  }
   if(salesPage&&policy.unifiedAgent&&result?.action==='reply'&&isPublicInvitation(result.reply)){
     result=await generate(instruction+
       ' Phản hồi trước chỉ mời liên hệ Page. Hãy soạn câu trả lời trực tiếp cho khách trong reply, dùng dữ liệu danh mục hoặc hỏi rõ mẫu.');
@@ -238,7 +248,8 @@ export async function runSalesAgent(channel,policy,text,{context='',history=[],t
     if(/\b(?:tach don|don rieng|don thu [12]|don [12] va don [23]|[2-9] don|(?:hai|ba|bon|nam|sau|bay|tam|chin|nhieu) don|(?:2|3|hai|ba|nhieu) dia chi|dia chi khac nhau)\b/.test(words(text))){
       return {action:'reply',reply:'Bạn muốn giao các đơn đến đâu? Shop có thể lên từng đơn riêng. Bạn cho shop biết các món và địa chỉ của đơn đầu tiên nhé.'};
     }
-    const references=checkoutLineReferences(products,history,text);
+    const checkoutHistory=history.filter(r=>r.created>Date.now()-600000).slice(-7);
+    const references=checkoutLineReferences(products,checkoutHistory,text);
     const resolved=references.filter((line)=>line.sku);
     const clarify={action:'reply',reply:'Bạn xác nhận giúp shop tên mẫu, số lượng và size nếu có của từng món muốn đặt nhé.'};
     if(references.some((line)=>line.ambiguous||line.hasSize&&!line.size))return clarify;
@@ -256,7 +267,7 @@ export async function runSalesAgent(channel,policy,text,{context='',history=[],t
     }
     const normalize=(value)=>' '+value.normalize('NFC').toLocaleLowerCase('vi')
       .replace(/[^\p{L}\p{N}_-]+/gu,' ').trim()+' ';
-    const source=normalize(query);
+    const source=normalize([text,...checkoutHistory.flatMap(r=>[r.text,r.reply,r.sales_sku])].join(' '));
     const identifiable=product&&(source.includes(normalize(product.sku))||source.includes(normalize(product.name)));
     return type==='message'&&identifiable&&Number.isInteger(result.quantity)&&result.quantity>=1&&result.quantity<=99
       ?{action:'buy',sku:product.sku,quantity:result.quantity}:{action:'handoff'};

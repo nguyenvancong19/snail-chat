@@ -1,3 +1,4 @@
+import { chatMemorySchema } from './migrations/023-chat-memory.mjs';
 import { shopWorkActivitySchema } from './migrations/021-shop-work-activity.mjs';
 import { shopAiDailyUsageSchema } from './migrations/020-shop-ai-daily-usage.mjs';
 import { aiProviderFailoverSchema } from './migrations/019-ai-provider-failover.mjs';
@@ -154,6 +155,10 @@ export async function initializeDatabase() {
         ADD COLUMN meta_checked_at BIGINT, ADD COLUMN meta_check_after BIGINT,
         ADD COLUMN inbound_message_at BIGINT, ADD COLUMN inbound_comment_at BIGINT`);
       await run("INSERT INTO schema_migrations(id) VALUES('022-channel-health')");
+    }
+    if(!await get("SELECT id FROM schema_migrations WHERE id='023-chat-memory'")){
+      await run(chatMemorySchema);
+      await run("INSERT INTO schema_migrations(id) VALUES('023-chat-memory')");
     }
   });
 }
