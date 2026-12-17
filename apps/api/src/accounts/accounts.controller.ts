@@ -6,7 +6,7 @@ import { Controller, Get, Param, Patch, Post, Query, Req, Res } from '@nestjs/co
 import type { Response } from 'express';
 import { RoutePolicy, type AppRequest } from '../http/session.guard.js';
 import { json, jsonBody } from '../http/wire.mjs';
-import { setUserActive } from './accounts.service.mjs';
+import { setUserActive, verifyUserEmail } from './accounts.service.mjs';
 
 @RoutePolicy('admin')
 @Controller('api/users')
@@ -21,6 +21,11 @@ export class AccountsController {
       'created_at DESC NULLS LAST,id DESC',[Date.now(),string(query,150)],pageNumber(page));
     return {...result,items:result.items.map(u=>({...publicUser(u),connectedChannels:u.connected,version:u.version})),
       accounts:(await get('SELECT count(*) AS total FROM users')).total};
+  }
+
+  @Patch(':id/verify-email')
+  async verifyEmail(@Param('id') id: string, @Req() req: AppRequest) {
+    return verifyUserEmail(req.actor,id,await jsonBody(req),requestVersion(req));
   }
 
   @Patch(':id/status')

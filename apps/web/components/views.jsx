@@ -916,6 +916,8 @@ export function AdminOverview({ state, go }) {
 export function AdminUsers({ state, refreshWorkspace, accessRevision }) {
   const {copy}=useDisplayLocale();
   const [query,setQuery]=useState('');
+  const [verification,setVerification]=useState(null);
+  const [verifiedEmail,setVerifiedEmail]=useState('');
   const [target,setTarget]=useState(null);
   const [page,setPage]=useState(1),[revision,setRevision]=useState(0);
   const [result,setResult]=useState(null),[error,setError]=useState('');
@@ -929,23 +931,41 @@ export function AdminUsers({ state, refreshWorkspace, accessRevision }) {
   const statusAction=target?.active?copy("Khóa"):copy("Mở khóa");
   const users=result?.items??[];
   return <>
-    <Title title={copy("Quản lý người dùng")} subtitle={copy("Tra cứu tài khoản và khóa hoặc mở khóa quyền truy cập.")}
+    <Title title={copy("Quản lý người dùng")} subtitle={copy("Tra cứu tài khoản, xác minh email và quản lý quyền truy cập.")}
       action={<Button onClick={()=>setRevision(value=>value+1)}>{copy("Tải lại")}</Button>}/>
-    <div className="toolbar"><input aria-label={copy("Tìm tài khoản")} value={query} placeholder={copy("Tìm theo tên hoặc email…")} maxLength={150} onChange={(e)=>{setQuery(e.target.value);setPage(1);}}/></div>
+    <div className="toolbar"><input aria-label={copy("Tìm tài khoản")} value={query} placeholder={copy("Tìm theo tên hoặc email…")} maxLength={150} onChange={(e)=>{setVerifiedEmail('');setQuery(e.target.value);setPage(1);}}/></div>
+    {verifiedEmail&&<p role="status">{copy("Đã xác minh email cho")} <strong>{verifiedEmail}</strong>.</p>}
     {error&&<p className="notice" role="alert">{copy(error)}</p>}
     <section className="card"><CardHead title={copy("Danh sách tài khoản")} subtitle={result?result.accounts+copy(" tài khoản trên nền tảng"):undefined}/>
       <div className="table-wrap"><table><thead><tr><th>{copy("Tài khoản")}</th><th>{copy("Vai trò")}</th><th>{copy("Kênh kết nối")}</th><th>{copy("Xác minh email")}</th><th>{copy("Trạng thái")}</th><th>{copy("Thao tác")}</th></tr></thead>
         <tbody>{users.length?users.map((u)=><tr key={u.id}><td><b>{u.name}</b><div className="dim">{u.email}</div></td>
           <td>{u.role==='admin'?'Admin':copy("Người dùng")}</td><td>{u.role==='admin'?'—':u.connectedChannels??0}</td>
-          <td>{u.emailVerified?copy("Đã xác minh"):copy("Chờ xác minh")}</td>
+          <td><Chip status={u.emailVerified?'active':'review'}>{u.emailVerified?copy("Đã xác minh"):copy("Chờ xác minh")}</Chip></td>
           <td><Chip status={u.active?'active':'disabled'}>{u.active?copy("Hoạt động"):copy("Đã khóa")}</Chip></td>
           <td>{u.role==='user'&&!u.isSuperAdmin&&u.id!==state.user.id
-            ?<Button onClick={()=>setTarget(u)}>{u.active?copy("Khóa"):copy("Mở khóa")}</Button>
+            ?<div style={{display:'flex',gap:8,flexWrap:'wrap'}}>
+              {!u.emailVerified&&u.active&&<Button variant="primary" aria-label={copy("Xác minh email")+' '+u.email}
+                onClick={()=>{setVerifiedEmail('');setVerification(u);}}>{copy("Xác minh email")}</Button>}
+              <Button onClick={()=>setTarget(u)}>{u.active?copy("Khóa"):copy("Mở khóa")}</Button>
+            </div>
             :'—'}</td>
         </tr>):<tr><td colSpan={6}><Empty>{copy(result?"Chưa có tài khoản phù hợp.":"Đang tải tài khoản…")}</Empty></td></tr>}</tbody>
       </table></div>
       {result&&<ListPagination page={result.page} total={result.total} onChange={setPage}/>}
     </section>
+    {verification&&<Dialog title={copy("Xác minh email thủ công")} label={copy("Xác minh email")}
+      close={()=>setVerification(null)} submit={async()=>{
+        try {
+          await api('users/'+encodeURIComponent(verification.id)+'/verify-email','PATCH',
+            {email:verification.email},undefined,verification.version);
+          setVerifiedEmail(verification.email);
+        } finally {
+          setRevision(value=>value+1);
+        }
+      }}>
+      <p><strong>{verification.name}</strong><br/><span style={{overflowWrap:'anywhere'}}>{verification.email}</span></p>
+      <p>{copy("Chỉ xác minh khi bạn đã kiểm tra người dùng sở hữu địa chỉ email này. Sau khi xác nhận, họ có thể đăng nhập bằng mật khẩu và các liên kết xác minh cũ sẽ hết hiệu lực.")}</p>
+    </Dialog>}
     {target&&<Dialog title={statusAction} label={statusAction} close={()=>setTarget(null)} submit={async()=>{
       await api('users/'+encodeURIComponent(target.id)+'/status','PATCH',{active:!target.active},undefined,target.version);
       setRevision(value=>value+1);
