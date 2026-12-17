@@ -26,7 +26,10 @@ function withSessionLock(work){
 }
 
 export function ensureBrowserSession(minValidity=0){
-  if(sessionRenewal)return sessionRenewal;
+  if(sessionRenewal){
+    const pending=sessionRenewal;
+    return minValidity>=10*60_000?pending.then(ok=>ok&&ensureBrowserSession(minValidity)):pending;
+  }
   async function renew(){
     const probe=await fetch('/api/session',{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(8000)});
     if(!probe.ok)throw new Error('Không kiểm tra được phiên SnailChat. Hãy thử lại.');

@@ -1,16 +1,17 @@
 import { Controller, Get, Param, Post, Req, Res } from '@nestjs/common';
 import type { Response } from 'express';
-import { access } from '../db/store.mjs';
+import { ownerOnly } from '../shops/tenant.mjs';
+import { access, throttle } from '../db/store.mjs';
 import { RoutePolicy, type AppRequest } from '../http/session.guard.js';
 import { AppError, choicesOf, ensure, string } from '../http/validation.mjs';
 import { bytes, json, jsonBody, parse, redirect, send } from '../http/wire.mjs';
 import {
-  choosePages, oauthCallback, oauthStart, origin, pageChoices,
+  MetaError, inspectChannel, choosePages, oauthCallback, oauthStart, origin, pageChoices,
   signedWebhook, verifySubscription, webhookEvents,
 } from './meta.mjs';
 
 const platformOf = (id: string) => ensure(['fb', 'ig'].includes(id) && id, 404, 'Nền tảng không hợp lệ.');
-const connectionError = (error: unknown) => error instanceof AppError
+const connectionError = (error: unknown) => error instanceof AppError || error instanceof MetaError
   ? error.message : 'Meta không thể hoàn tất kết nối. Vui lòng thử lại.';
 
 @Controller('api/meta')
@@ -29,10 +30,19 @@ export class MetaController {
     }
   }
 
-  @RoutePolicy('session')
+  @Post('health/:id')
+  async health(@Req() req: AppRequest, @Param('id') id: string) {
+    ownerOnly(req.actor);
+    const channel=await access(req.actor,id);
+    await throttle('meta-check:'+channel.id,4,60000);
+    return inspectChannel(channel);
+  }
+
+  @RoutePolicy('open')
   @Get('callback/:platform')
   async callback(@Req() req: AppRequest, @Res() res: Response, @Param('platform') id: string) {
     const platform = platformOf(id);
+    if(!req.actor)return redirect(res,'/dashboard?meta='+encodeURIComponent('Phiên đăng nhập đã hết hạn. Hãy đăng nhập và kết nối lại kênh.')+'#channels');
     try {
       return redirect(res, await oauthCallback(req.actor, platform, new URL(req.originalUrl, origin).searchParams));
     } catch (error) {
@@ -43,8 +53,8 @@ export class MetaController {
   @Get('choices')
   async choices(@Req() req: AppRequest, @Res() res: Response) {
     const flow = new URL(req.originalUrl, origin).searchParams.get('flow');
-    const { row, options } = await pageChoices(req.actor, flow);
-    return json(res, 200, { single: !!row.channel_id, options: options.map(({ id, name }) => ({ id, name: name || id })) });
+    const { row, options, slots } = await pageChoices(req.actor, flow);
+    return json(res, 200, { single: !!row.channel_id, slots, options: options.map(({ id, name, existing }) => ({ id, name: name || id, existing: !!existing })) });
   }
 
   @Post('choices')

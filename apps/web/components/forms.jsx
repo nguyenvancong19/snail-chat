@@ -207,15 +207,19 @@ export function PageChoicesForm({ grant, close, connect }) {
   async function save(data) {
     const pages=data.getAll('pages');
     if (!pages.length || pages.length>5) throw new Error('Chọn từ 1 đến 5 Facebook Page mỗi lần.');
+    const added=grant.options.filter(item=>!item.existing&&pages.includes(item.id)).length;
+    const used=grant.options.filter(item=>!item.existing&&completed.includes(item.id)).length;
+    if(!grant.single&&added+used>grant.slots)throw new Error('Shop còn '+Math.max(0,grant.slots-used)+' chỗ. Hãy giảm số Page mới.');
     const result=await connect(grant.flow,pages);
     setCompleted((previous)=>[...previous,...result.connected]);
     if (result.failed.length) throw new Error(result.failed.map(({name,message})=>name+' — '+message).join(' '));
   }
   return <Dialog title={copy("Chọn Facebook Page")} close={close} label={copy("Kết nối Page")} submit={save}>
     <p className="notice">{grant.single?copy("Chọn Page để kết nối với kênh hiện có."):copy("Chọn tối đa 5 Page được Facebook cấp quyền để kết nối mỗi lần.")}</p>
+    {!grant.single&&<p>{copy("Chỗ cho Page mới")} · {Math.max(0,grant.slots-grant.options.filter(item=>!item.existing&&completed.includes(item.id)).length)}</p>}
     {grant.single
       ? <Field label={copy("Page được cấp quyền")}><select name="pages">{grant.options.map(({id,name})=><option value={id} key={id}>{name}</option>)}</select></Field>
-      : <div className="checkset">{grant.options.map(({id,name})=><label key={id} className="check"><input type="checkbox" name="pages" value={id} disabled={completed.includes(id)}/>{name}{completed.includes(id)&&copy(" · Đã kết nối")}</label>)}</div>}
+      : <div className="checkset">{grant.options.map(({id,name,existing})=><label key={id} className="check"><input type="checkbox" name="pages" value={id} disabled={completed.includes(id)}/>{name}{existing&&!completed.includes(id)&&copy(" · Cấp lại quyền")}{completed.includes(id)&&copy(" · Đã kết nối")}</label>)}</div>}
   </Dialog>;
 }
 

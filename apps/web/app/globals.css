@@ -785,3 +785,12 @@ dialog:has(.order-print-frame){width:min(960px,calc(100vw - 24px))}
 .staff-takeover-history summary {cursor:pointer;padding:5px 0}
 .staff-takeover-history ul {max-height:150px;overflow:auto;margin:4px 0;padding-inline-start:18px}
 @media(max-width:590px){.staff-work .metrics {grid-template-columns:minmax(0,1fr)}}
+
+.channel-checks {min-width:0;overflow-wrap:anywhere}
+.channel-checks dl {margin:0 0 12px;font-size:.875rem}
+.channel-checks dl>div {display:flex;justify-content:space-between;gap:6px 12px;flex-wrap:wrap;padding:7px 0;border-bottom:1px solid var(--line)}
+.channel-checks dd {margin:0;font-weight:600;font-variant-numeric:tabular-nums}
+.tile .channel-checks p {margin:8px 0;line-height:1.5}
+.channel-checks .tile-actions {display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.channel-checks .button {min-height:44px}
+@media(max-width:640px){.tile-grid:has(.channel-checks){grid-template-columns:minmax(0,1fr)}}

@@ -3,10 +3,12 @@ import { activateScheduledPlans } from '../billing/plan-changes.mjs';
 import { syncGhnOrders } from '../orders/ghn-auto.mjs';
 import { stopPageEvents } from '../shops/page-events.mjs';
 import { db, run } from '../db/store.mjs';
-import { privateCommentAiTick, queueEnabled, refreshInstagram, replyTick, syncFacebookComments } from './meta.mjs';
+import { checkDueChannels, privateCommentAiTick, queueEnabled, refreshInstagram, replyTick, syncFacebookComments } from './meta.mjs';
 
 @Injectable()
 export class QueueService implements OnModuleInit, OnModuleDestroy {
+  private healthTimer?: ReturnType<typeof setInterval>;
+  private healthWork?: Promise<unknown>;
   private privateAiTimer?: ReturnType<typeof setInterval>;
   private privateAiWork?: Promise<unknown>;
   private timer?: ReturnType<typeof setInterval>;
@@ -33,6 +35,13 @@ export class QueueService implements OnModuleInit, OnModuleDestroy {
     billingTick();
     this.billingTimer=setInterval(billingTick,5000);
     if (!queueEnabled) return;
+    const check=()=>{
+      if(this.healthWork)return;
+      this.healthWork=checkDueChannels().catch(error=>console.error('Meta health:',error.code??error.name))
+        .finally(()=>{this.healthWork=undefined;});
+    };
+    check();
+    this.healthTimer=setInterval(check,15000);
     this.messageTimer = setInterval(() => {
       if (this.messageWork) return;
       this.messageWork = replyTick(true).catch((error) => {
@@ -72,6 +81,7 @@ export class QueueService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleDestroy() {
+    clearInterval(this.healthTimer);
     clearInterval(this.billingTimer);
     clearInterval(this.timer);
     clearInterval(this.privateAiTimer);
@@ -79,7 +89,7 @@ export class QueueService implements OnModuleInit, OnModuleDestroy {
     clearInterval(this.commentSyncTimer);
     clearInterval(this.cleanupTimer);
     clearInterval(this.ghnTimer);
-    await Promise.allSettled([this.billingWork,this.privateAiWork,this.work, this.messageWork, this.commentSyncWork, this.cleanupWork, this.ghnWork]);
+    await Promise.allSettled([this.healthWork,this.billingWork,this.privateAiWork,this.work, this.messageWork, this.commentSyncWork, this.cleanupWork, this.ghnWork]);
     await stopPageEvents();
     await db.end();
   }

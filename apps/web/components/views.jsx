@@ -39,11 +39,64 @@ export function Overview({ state, go, setSelectedChannel }) {
       <section className="card"><CardHead title={t('managedChannels')} action={state.memberRole==='OWNER'&&<Button variant="subtle" onClick={()=>go('channels')}>{t('manage')}</Button>}/>
         {state.channels.length?<div className="channel-list">{state.channels.slice(0,4).map((c)=><div key={c.id} className="channelrow">
           <PageAvatar channel={c}/><div><strong>{c.name}</strong><small>{channelIdentity(c)}</small></div>
-          <Chip status={c.connected?'active':'off'}>{t(c.connected?'connected':'disconnected')}</Chip>
+          <ChannelStatus channel={c}/>
         </div>)}</div>:<Empty>{t('noChannels')}</Empty>}
       </section>
     </div>
   </>;
+}
+
+function ChannelStatus({channel:c}){
+  const {copy}=useDisplayLocale();
+  const status=!c.connected?'invalid':!c.checkedAt||Date.now()-c.checkedAt>75*60000?'pending':c.health?.status;
+  const labels={invalid:'Cần kết nối lại',permission:'Thiếu quyền',webhook:'Thiếu webhook',
+    unknown:'Chưa đủ dữ liệu',ok:'Kiểm tra API đạt',pending:'Chờ kiểm tra'};
+  return <Chip status={status==='ok'?'active':status==='invalid'?'failed':'review'}>{copy(labels[status]||labels.pending)}</Chip>;
+}
+
+function ChannelChecks({channel:c,refreshWorkspace,state,connect}){
+  const {copy}=useDisplayLocale();
+  const [busy,setBusy]=useState(false),[error,setError]=useState('');
+  const h=c.health;
+  async function check(){
+    setBusy(true);setError('');
+    try{
+      await api('meta/health/'+encodeURIComponent(c.id),'POST',{});
+      await refreshWorkspace();
+    }catch(e){
+      setError(e.message);
+      if(e.status===409)await refreshWorkspace().catch(()=>{});
+    }finally{setBusy(false);}
+  }
+  const value=(flag)=>copy(flag===true?'Đạt':flag===false?'Thiếu':'Chưa rõ');
+  const fb=c.platform==='fb';
+  return <div className="channel-checks">
+    <dl>
+      <div><dt>{copy('Kiểm tra gần nhất')}</dt><dd>{c.checkedAt?formatDate(c.checkedAt):copy('Chưa kiểm tra')}</dd></div>
+      <div><dt>{copy('Tài khoản Meta')}</dt><dd>{!c.connected?copy('Mất kết nối'):value(h?.identity||null)}</dd></div>
+      <div><dt>{copy('Đọc bình luận')}</dt><dd>{value(h?.comments)}</dd></div>
+      <div><dt>{copy('Webhook bình luận')}</dt><dd>{value(h?.subscription)}</dd></div>
+      <div><dt>{copy('Sự kiện bình luận')}</dt><dd>{c.lastComment?formatDate(c.lastComment):copy('Chưa ghi nhận')}</dd></div>
+      {fb&&c.messenger&&<>
+        <div><dt>{copy('Đọc hộp thư')}</dt><dd>{value(h?.inbox)}</dd></div>
+        <div><dt>{copy('Webhook tin nhắn')}</dt><dd>{value(h?.messages)}</dd></div>
+        <div><dt>{copy('Tin đến gần nhất')}</dt><dd>{c.lastMessage?formatDate(c.lastMessage):copy('Chưa ghi nhận')}</dd></div>
+      </>}
+    </dl>
+    {!c.connected?<p>{copy('Hãy kết nối lại để tiếp tục sử dụng kênh.')}</p>:<>
+      {h?.issues?.map(issue=><p key={issue}>{copy(issue)}</p>)}
+      {!state.meta.commentSync&&<p>{copy('Tác vụ nền đang tắt. Hãy kiểm tra thủ công.')}</p>}
+      {fb&&!state.meta.messenger&&<p>{copy('Máy chủ đang tắt Messenger.')}</p>}
+      {fb&&state.meta.messenger&&!c.messenger&&<p>{copy('Cấp lại quyền để bật Messenger cho Page này.')}</p>}
+      {fb&&c.messenger&&!state.planFeatures?.feature_flags?.messages&&<p>{copy('Gói hiện tại chưa bật hộp thư.')}</p>}
+      {fb&&c.messenger&&!c.lastMessage&&<p>{copy('Dùng tài khoản khác nhắn cho Page rồi kiểm tra thời gian tin đến. Tin do Page gửi không được tính.')}</p>}
+      <div className="tile-actions">
+        <Button variant="primary" disabled={busy} onClick={check}>{copy(busy?'Đang kiểm tra…':'Kiểm tra kết nối')}</Button>
+        <Button disabled={busy} onClick={()=>connect(c.platform,c.id)}>{copy('Cấp lại quyền')}</Button>
+      </div>
+    </>}
+    {error&&<p role="alert">{copy(error)}</p>}
+  </div>;
 }
 
 export function Channels({ state, open, connect, workspaceTab, go, selectedChannel, setSelectedChannel, refreshWorkspace }) {
@@ -67,10 +120,13 @@ export function Channels({ state, open, connect, workspaceTab, go, selectedChann
       <select id="catalog-page" value={channel.id} onChange={(event)=>setSelectedChannel(event.target.value)}>
         {state.channels.map((item)=><option key={item.id} value={item.id}>{item.name}</option>)}
       </select></div><CatalogPage key={channel.id+':'+channel.purpose+':'+channel.aiToolsEnabled} channel={channel}/></>:<Empty>{copy("Kết nối một kênh để tạo danh mục.")}</Empty>):<>
+    <p className="notice" role="status">{state.meta.slots===0
+      ?copy('Đã hết chỗ cho kênh mới. Bạn vẫn có thể cấp lại quyền cho kênh hiện có hoặc thay đổi gói dịch vụ.')
+      :copy('Số kênh còn có thể thêm')+' · '+state.meta.slots}</p>
     <div className="analytics-grid">{['fb','ig'].map((p)=><section className="card tile connect-tile" key={p}>
       <PlatformIcon platform={p}/><h2>{platformLabel(p)}</h2>
       <p>{p==='fb'?copy("Đăng nhập Facebook, cấp quyền cho SnailChat và chọn các Page bạn muốn quản lý."):copy("Đăng nhập tài khoản Instagram Business hoặc Creator để cấp quyền.")}</p>
-      <div><Button variant="primary" icon="link" onClick={()=>connect(p)}>{t('continuePlatform',{platform:p==='fb'?'Facebook':'Instagram'})}</Button></div>
+      <div><Button variant="primary" icon="link" disabled={state.meta.slots===0} onClick={()=>connect(p)}>{t('continuePlatform',{platform:p==='fb'?'Facebook':'Instagram'})}</Button></div>
     </section>)}</div>
     {!!state.channels.length&&<div className="toolbar channel-toolbar">
       <input aria-label={t('searchChannel')} placeholder={t('searchChannelName')} value={term} onChange={(e)=>{setTerm(e.target.value);list.pagination.onChange(1);}}/>
@@ -79,9 +135,9 @@ export function Channels({ state, open, connect, workspaceTab, go, selectedChann
       </select>
     </div>}
     {channels.length?<><div className="tile-grid">{list.items.map((c)=><section className="card tile" key={c.id}>
-      <div className="tile-top"><PageAvatar channel={c}/><Chip status={c.connected?'active':'off'}>{t(c.connected?'connected':'disconnected')}</Chip></div>
+      <div className="tile-top"><PageAvatar channel={c}/><ChannelStatus channel={c}/></div>
       <div><h2>{c.name}</h2><p>{channelIdentity(c)}</p></div><p>{c.topic||t('noTopic')}</p>
-      {c.platform==='fb'&&<p>{t(c.messenger?'messengerGranted':'messengerDenied')}</p>}
+      <ChannelChecks channel={c} state={state} connect={connect} refreshWorkspace={refreshWorkspace}/>
       <div className="tile-actions"><Button icon="edit" onClick={()=>open('channel',c)}>{t('configure')}</Button>
         {hasCatalog&&<Button onClick={()=>{setSelectedChannel(c.id);go('catalog');}}>{t('catalog')}</Button>}
         {c.connected?c.aiToolsEnabled===true&&<Button variant="subtle" icon="bot" onClick={()=>{
@@ -136,7 +192,7 @@ export function Analytics({ state, go, loadInsights, selectedChannel, setSelecte
       <select id="analytics-range" value={days} onChange={(event)=>setDays(event.target.value)}>
         <option value="7">{t('days',count(7))}</option><option value="30">{t('days',count(30))}</option>
       </select>
-      <Chip status={channel.connected?'active':'off'}>{t(channel.connected?'connected':'disconnected')}</Chip>
+      <ChannelStatus channel={channel}/>
     </div>}
     {!channel&&<Empty>{t('noAnalyticsChannel')}</Empty>}
     {channel&&<MetricGrid metrics={[

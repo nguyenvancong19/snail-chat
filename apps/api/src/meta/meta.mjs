@@ -2,7 +2,7 @@ import { recordWorkEvent, workActor } from '../shops/work-activity.mjs';
 import { pageSize } from '../db/pagination.mjs';
 import { agentCanAnswer, agentTakeoverNote } from '../workspace/inbox-workflow.mjs';
 import { agentIncluded, automationAllowed, automationPauseNote, shopFeatures, withoutFaqs } from '../billing/plan-features.mjs';
-import { lockBillingShop, requirePageSlot } from '../billing/limits.mjs';
+import { lockBillingShop, requirePageSlot, shopLimits, shopUsage } from '../billing/limits.mjs';
 import { activePage, canSendQueuedReply, ownerOnly, requireShop } from '../shops/tenant.mjs';
 import { publicProductInvitation, runSalesAgent } from '../ai/sales-agent.mjs';
 import { understandConversation } from '../ai/conversation.mjs';
@@ -29,7 +29,7 @@ export const queueEnabled=process.env.QUEUE_ENABLED!=='0';
 const fbScopes='pages_show_list,pages_read_engagement,pages_manage_metadata,pages_read_user_content,pages_manage_engagement'+(messengerEnabled?',pages_messaging':'');
 const igScopes='instagram_business_basic,instagram_business_manage_comments';
 export const configured=(p)=>!!(settings[p]?.id&&settings[p]?.secret&&settings[p]?.verify);
-class MetaError extends Error {
+export class MetaError extends Error {
   constructor(message,{retry=false,ambiguous=false,code=0,subcode=0,traceId='',httpStatus=0}={}){
     super(message);
     Object.assign(this,{retry,ambiguous,code,subcode,traceId,httpStatus});
@@ -50,7 +50,12 @@ async function request(url,{token,fields,params,method='GET',body,headers={},tim
   if(!resp.ok||result?.error){
     const code=Number(result?.error?.code||result?.code||0);
     const retry=resp.status>=500||resp.status===429||!!result?.error?.is_transient||[4,17,32,613].includes(code);
-    const message=code===190?'Phiên Meta hết hạn hoặc đã bị thu hồi. Hãy kết nối lại kênh.':'Meta từ chối yêu cầu'+(code?' (mã '+code+')':' (HTTP '+resp.status+')')+'.';
+    const message=/redirect_uri|redirect uri/i.test(String(result?.error?.message??result?.error_message??''))?'URI chuyển hướng không khớp. Kiểm tra APP_URL và callback trong Meta App.':
+      [10,200,299].includes(code)?'Meta từ chối quyền truy cập (mã '+code+'). Kiểm tra quyền quản lý tài khoản và cấp lại quyền cho ứng dụng.':
+      [4,17,32,613].includes(code)?'Meta giới hạn số yêu cầu. Hãy thử lại sau.':
+      code===100?'Meta từ chối tham số (100). Kiểm tra ID, quyền và URL chuyển hướng trong Meta App.':
+      code===191?'URL chuyển hướng không hợp lệ. Đối chiếu APP_URL với URI callback trong Meta App.':
+      code===190?'Phiên Meta hết hạn hoặc đã bị thu hồi. Hãy kết nối lại kênh.':'Meta từ chối yêu cầu'+(code?' (mã '+code+')':' (HTTP '+resp.status+')')+'.';
     const subcode=Number(result?.error?.error_subcode)||0;
     const traceId=String(result?.error?.fbtrace_id??'');
     throw new MetaError(message,{retry,ambiguous:method==='POST'&&resp.status>=500,code,subcode,
@@ -67,6 +72,8 @@ export async function oauthStart(user,p,channel) {
   const cfg=settings[p];
   ensure(configured(p),503,'Máy chủ chưa có cấu hình Meta cho kênh.');
   ensure(new URL(origin).protocol==='https:',503,'Kết nối Meta cần URL công khai dùng HTTPS.');
+  ensure(user.access_expires>Date.now()+10*60000,401,'Phiên đăng nhập sắp hết hạn. Hãy đăng nhập lại trước khi kết nối.');
+  if(!channel)await requirePageSlot(await get('SELECT * FROM shops WHERE id=$1',user.currentShop.id));
   const state=uid();
   await run('INSERT INTO oauth(state,session_id,channel_id,platform,expires,shop_id) VALUES($1,$2,$3,$4,$5,$6)',
     state,user.session_id,channel?.id??null,p,Date.now()+10*60000,user.currentShop.id);
@@ -83,6 +90,7 @@ export async function oauthCallback(user,p,params) {
   ensure(row,400,'Phiên kết nối Meta đã hết hạn hoặc không hợp lệ.');
   user=await requireShop(user,row.shop_id);
   ownerOnly(user);
+  if(!code&&params.get('error')==='access_denied')throw new AppError(400,'Bạn đã từ chối quyền trên Meta. Hãy chọn lại kênh và cấp quyền cần thiết.');
   ensure(code,400,'Bạn chưa cấp quyền trên Meta. Hãy thử kết nối lại khi sẵn sàng.');
   await checkConnectionAccess(user,row.channel_id);
   if(p==='ig') {
@@ -123,12 +131,20 @@ export async function pageChoices(user,flow) {
   const row=await get('SELECT * FROM meta_choices WHERE id=$1 AND session_id=$2 AND expires>$3 AND shop_id=$4',flow??'',user.session_id,Date.now(),user.currentShop.id);
   ensure(row,404,'Phiên chọn Facebook Page đã hết hạn.');
   await checkConnectionAccess(user,row.channel_id);
-  return {row,options:JSON.parse(unseal(row.choices))};
+  const options=JSON.parse(unseal(row.choices));
+  if(row.channel_id)return {row,options,slots:0};
+  const shop=await get('SELECT * FROM shops WHERE id=$1',user.currentShop.id);
+  const [limits,usage,linked]=await Promise.all([shopLimits(shop),shopUsage(shop.id),
+    all("SELECT meta_id FROM channels WHERE shop_id=$1 AND platform='fb' AND NOT quota_paused",shop.id)]);
+  const existing=new Set(linked.map(c=>c.meta_id));
+  return {row,options:options.map(page=>({...page,existing:existing.has(page.id)})),slots:Math.max(0,limits.pages-usage.pages)};
 }
 export async function choosePages(user,flow,ids) {
-  const {row,options}=await pageChoices(user,flow);
+  const {row,options,slots}=await pageChoices(user,flow);
   ensure(!row.channel_id||ids.length===1,400,'Mỗi kênh hiện có chỉ có thể kết nối một Page.');
   const requested=ids.map((id)=>ensure(options.find((page)=>page.id===id),400,'Page chưa được Facebook cấp quyền.'));
+  ensure(row.channel_id||requested.filter(page=>!page.existing).length<=slots,409,
+    'Shop còn '+slots+' chỗ. Hãy giảm số Page mới hoặc thay đổi gói.');
   const results=await Promise.all(requested.map(async(choice)=>{
     try {
       await attach(user,row.channel_id,'fb',choice);
@@ -150,9 +166,10 @@ async function connectionTarget(user,channelId,p,id){
   const previous=await checkConnectionAccess(user,channelId);
   ensure(!previous||previous.platform===p,404,'Không tìm thấy kênh.');
   ensure(!previous?.meta_id||previous.meta_id===id,409,'Kênh này đã gắn với một tài khoản Meta khác.');
-  const linked=await get('SELECT id,shop_id FROM channels WHERE platform=$1 AND meta_id=$2',p,id);
+  const linked=await get('SELECT id,shop_id,quota_paused FROM channels WHERE platform=$1 AND meta_id=$2',p,id);
   ensure(!linked||(linked.shop_id===user.currentShop.id&&(!previous||linked.id===previous.id)),409,
     'Tài khoản Meta này đã được liên kết với một kênh khác.');
+  ensure(!linked?.quota_paused,409,'Kênh đang tạm dừng. Hãy bật lại trong quản lý hạn mức.');
   return previous?.id??linked?.id;
 }
 async function attach(user,channelId,p,choice){
@@ -162,7 +179,13 @@ async function attach(user,channelId,p,choice){
   }
   const messenger=p==='fb'&&messengerEnabled;
   const fields=p==='ig'?'comments':messenger?'feed,messages,message_echoes':'feed';
-  const subscribed=await postGraph(p,pathId(choice.id)+'/subscribed_apps',choice.token,{subscribed_fields:fields});
+  let subscribed;
+  try {
+    subscribed=await postGraph(p,pathId(choice.id)+'/subscribed_apps',choice.token,{subscribed_fields:fields});
+  } catch(error) {
+    if(error instanceof MetaError)throw new AppError(502,'Không đăng ký được webhook '+fields+'. '+error.message);
+    throw error;
+  }
   ensure(subscribed.success===true||subscribed.success==='true',502,'Meta chưa xác nhận đăng ký webhook. Hãy kiểm tra cấu hình ứng dụng.');
   await transaction(async()=>{
     const shop=await lockBillingShop(user.currentShop.id);
@@ -173,7 +196,7 @@ async function attach(user,channelId,p,choice){
     const handle=String(choice.handle||choice.id).slice(0,200);
     const token=seal(choice.token);
     if(target){
-      await run('UPDATE channels SET name=$1,handle=$2,meta_id=$3,token=$4,expires=$5,webhook=1,messenger=$6 WHERE id=$7',
+      await run('UPDATE channels SET name=$1,handle=$2,meta_id=$3,token=$4,expires=$5,webhook=1,messenger=$6,meta_checked_at=NULL,meta_health=NULL,meta_check_after=NULL,inbound_comment_at=NULL,inbound_message_at=NULL WHERE id=$7',
         name,handle,choice.id,token,choice.expires??null,Number(messenger),target);
     }else{
       await requirePageSlot(shop);
@@ -390,6 +413,7 @@ async function storeMessage(c,event) {
     uid(),c.id,id,sender,text,expired?'expired':'review',created,JSON.stringify(attachments),quoteMid,
     c.page_purpose==='sales'&&(catalogQuestion(text)||orderCommand(text)?.kind==='quote'));
   if(!item)return;
+  await run('UPDATE channels SET inbound_message_at=$1 WHERE id=$2 AND token=$3',Date.now(),c.id,c.token);
 
   await run(`INSERT INTO messenger_contacts(channel_id,sender_id,last_inbound)
     VALUES($1,$2,COALESCE((SELECT MAX(created) FROM inbox_messages
@@ -532,12 +556,13 @@ export async function webhookEvents(p,body){
         if(!v)continue;
         if(p==='ig'&&change.field==='comments'){
           if(v.parent_id||idMatches(s(v.from?.id),c.meta_id)||s(v.from?.username).toLowerCase()===c.handle.replace(/^@/,'').toLowerCase())continue;
+          if(v.id)await run('UPDATE channels SET inbound_comment_at=$1 WHERE id=$2 AND token=$3',Date.now(),c.id,c.token);
           await storeComment(c,{comment:s(v.id),media:s(v.media?.id||v.media_id),by:s(v.from?.id),author:s(v.from?.username)||'Người xem',text:s(v.text)});
         }
         if(p==='fb'&&change.field==='feed'&&v.item==='comment'&&v.verb==='add'){
           const result=await facebookFeedComment(c,v);
-          await run('UPDATE channels SET facebook_feed_comment_at=$1,facebook_feed_comment_result=$2 WHERE id=$3',
-            Date.now(),result,c.id);
+          await run('UPDATE channels SET facebook_feed_comment_at=$1,inbound_comment_at=$1,facebook_feed_comment_result=$2 WHERE id=$3 AND token=$4',
+            Date.now(),result,c.id,c.token);
         }
       }
     }
@@ -1508,7 +1533,100 @@ export async function refreshInstagram(){
       AND s.status='ACTIVE' AND (s.expired_at IS NULL OR s.expired_at>$1)`,now,now+7*86400000)){
     try{
       const response=await request('https://graph.instagram.com/refresh_access_token',{params:{grant_type:'ig_refresh_token',access_token:unseal(c.token)}});
-      if(response.access_token&&Number(response.expires_in)>0)await run('UPDATE channels SET token=$1,expires=$2 WHERE id=$3 AND expires=$4',seal(response.access_token),now+Number(response.expires_in)*1000,c.id,c.expires);
+      if(response.access_token&&Number(response.expires_in)>0)await run('UPDATE channels SET token=$1,expires=$2,meta_health=NULL,meta_checked_at=NULL,meta_check_after=NULL WHERE id=$3 AND expires=$4 AND token=$5',seal(response.access_token),now+Number(response.expires_in)*1000,c.id,c.expires,c.token);
     }catch{}
   }
+}
+
+// Read-only probes. No test messages or customer content are sent or persisted.
+async function probeChannel(c) {
+  const p=c.platform, fb=p==='fb', id=pathId(c.meta_id);
+  const health={status:'ok',issues:[],identity:false,comments:null,subscription:null,
+    inbox:null,messages:null,messenger:fb&&messengerEnabled&&!!c.messenger};
+  const issue=(status,message)=>{
+    const order=['ok','unknown','webhook','permission','invalid'];
+    if(order.indexOf(status)>order.indexOf(health.status))health.status=status;
+    if(!health.issues.includes(message))health.issues.push(message);
+  };
+  if(!configured(p)){
+    issue('unknown','Thiếu cấu hình Meta của máy chủ.');
+    return health;
+  }
+  let token;
+  try{token=unseal(c.token);}catch{
+    issue('unknown','Không giải mã được khóa kênh. Kiểm tra JWT_SECRET hoặc cấp lại quyền.');
+    return health;
+  }
+  const read=async(label,path,fields,limit)=>{
+    try{
+      return await graph(p,path,{token,fields,params:limit?{limit}:{},timeout:8000});
+    }catch(error){
+      if(!(error instanceof MetaError))throw error;
+      issue(error.code===190?'invalid':[10,200,299].includes(error.code)?'permission':'unknown',label+' · '+error.message);
+      return null;
+    }
+  };
+  const profile=await read('Tài khoản','me',fb?'id':'user_id,username');
+  if(!profile||String(profile.user_id||profile.id)!==String(c.meta_id)){
+    if(profile||!health.issues.length)issue('unknown','Không đối chiếu được ID tài khoản. Kiểm tra lại quyền kênh.');
+    return health;
+  }
+  health.identity=true;
+  const [apps,posts,inbox]=await Promise.all([
+    read('Webhook',id+'/subscribed_apps',undefined,100),
+    read('Bình luận',id+(fb?'/published_posts':'/media'),'id,comments.limit(1){id}',1),
+    health.messenger?read('Messenger',id+'/conversations','id',1):null,
+  ]);
+  const app=apps?.data?.find?.(item=>String(item.id)===settings[p].id);
+  const fields=app?.subscribed_fields;
+  if(Array.isArray(fields)){
+    health.subscription=fields.includes(fb?'feed':'comments');
+    if(health.messenger)health.messages=fields.includes('messages');
+  }else if(Array.isArray(apps?.data)&&!app&&!apps.paging?.next){
+    health.subscription=false;
+    if(health.messenger)health.messages=false;
+  }
+  if(health.subscription===false)issue('webhook','Thiếu đăng ký nhận bình luận. Hãy cấp lại quyền.');
+  if(health.messages===false)issue('webhook','Thiếu webhook messages. Hãy cấp lại quyền Messenger.');
+  if(health.subscription===null)issue('unknown','Chưa xác định được các sự kiện webhook đã đăng ký.');
+  if(Array.isArray(posts?.data?.[0]?.comments?.data))health.comments=true;
+  else if(posts)issue('unknown',posts.data?.length?'Meta chưa trả dữ liệu bình luận.':'Chưa có bài đăng để kiểm tra quyền đọc bình luận.');
+  if(health.messenger){
+    if(Array.isArray(inbox?.data))health.inbox=true;
+    else if(inbox)issue('unknown','Chưa xác nhận được quyền đọc hộp thư.');
+  }else if(fb&&messengerEnabled)issue('webhook','Kênh chưa bật Messenger. Hãy cấp lại quyền.');
+  return health;
+}
+
+export async function inspectChannel(c){
+  ensure(c.token&&c.meta_id&&(!c.expires||c.expires>Date.now()),409,'Kênh cần kết nối lại.');
+  const health=await probeChannel(c);
+  const now=Date.now();
+  health.since=health.status===c.meta_health?.status?c.meta_health.since??now:now;
+  // Do not let a late check invalidate a newly granted token.
+  const result=await run(`UPDATE channels SET meta_health=$1::jsonb,meta_checked_at=$2,meta_check_after=$3,
+      expires=CASE WHEN $4::boolean THEN $2 ELSE expires END
+    WHERE id=$5 AND token=$6 AND shop_id=$7 AND meta_checked_at IS NOT DISTINCT FROM $8
+      AND (expires IS NULL OR expires>$2)`,
+    JSON.stringify(health),now,now+(health.status==='unknown'?15:60)*60000,
+    health.status==='invalid',c.id,c.token,c.shop_id,c.meta_checked_at??null);
+  ensure(result.changes,409,'Kênh vừa thay đổi. Hãy tải lại kết quả.');
+  return {health,checkedAt:now};
+}
+
+export async function checkDueChannels(){
+  const now=Date.now();
+  const batch=await all(`WITH due AS (
+    SELECT c.id FROM channels c JOIN entitled_shop_channels e ON c.id=e.id
+      JOIN shops sh ON sh.id=c.shop_id JOIN users u ON u.id=sh.owner_id
+    WHERE sh.status='ACTIVE' AND (sh.expired_at IS NULL OR sh.expired_at>$1)
+      AND u.active=1 AND u.email_verified_at IS NOT NULL
+      AND c.token IS NOT NULL AND c.meta_id IS NOT NULL AND (c.expires IS NULL OR c.expires>$1)
+      AND (c.meta_check_after IS NULL OR c.meta_check_after<=$1)
+    ORDER BY c.meta_check_after NULLS FIRST,c.id LIMIT 4 FOR UPDATE OF c SKIP LOCKED
+  ) UPDATE channels c SET meta_check_after=$2 FROM due WHERE c.id=due.id RETURNING c.*`,now,now+120000);
+  await Promise.all(batch.map(async c=>{
+    try{await inspectChannel(c);}
+    catch(error){if(error.status!==409)console.error('Meta channel check',c.id,error.code??error.name);}
+  }));
 }

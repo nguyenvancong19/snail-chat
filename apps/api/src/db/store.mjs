@@ -149,6 +149,12 @@ export async function initializeDatabase() {
       await run(shopWorkActivitySchema);
       await run("INSERT INTO schema_migrations(id) VALUES('021-shop-work-activity')");
     }
+    if(!await get("SELECT id FROM schema_migrations WHERE id='022-channel-health'")){
+      await run(`ALTER TABLE channels ADD COLUMN meta_health JSONB,
+        ADD COLUMN meta_checked_at BIGINT, ADD COLUMN meta_check_after BIGINT,
+        ADD COLUMN inbound_message_at BIGINT, ADD COLUMN inbound_comment_at BIGINT`);
+      await run("INSERT INTO schema_migrations(id) VALUES('022-channel-health')");
+    }
   });
 }
 

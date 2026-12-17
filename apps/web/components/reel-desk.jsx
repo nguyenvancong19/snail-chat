@@ -177,7 +177,7 @@ export default function SnailChat({ adminArea=false, loginArea=false }) {
             const grant=await api('meta/choices?flow='+encodeURIComponent(flow));
             if(live)setDialog({type:'pages',value:{...grant,flow}});
           } catch(error){if(live)setPendingAlert({id:'meta-connection',title:'Chưa thể kết nối kênh',message:error.message});}
-        } else if(status==='ok')setNotice('Đã kết nối kênh Meta.');
+        } else if(status==='ok')setNotice('Đã lưu kênh. Xem kết quả kiểm tra trong Quản lý kênh.');
         else setPendingAlert({id:'meta-connection',title:'Chưa thể kết nối kênh',message:status});
       } catch(error){if(live)setProblem(error.message);}
     }
@@ -339,17 +339,41 @@ export default function SnailChat({ adminArea=false, loginArea=false }) {
   }
   const open=(type,value)=>setDialog({type,value});
   const close=()=>setDialog(null);
+  const connecting=useRef(false);
+  useEffect(()=>{
+    if(workspace?.memberRole!=='OWNER'||switching||changingAccount)return;
+    for(const c of workspace.channels){
+      const status=c.connected?c.health?.status:'invalid';
+      if(!['invalid','permission','webhook'].includes(status))continue;
+      notify({id:'meta-health:'+c.id+':'+status+':'+(c.health?.since??0),
+        title:c.name+' · '+(status==='invalid'?'Cần kết nối lại':'Cần kiểm tra quyền'),
+        message:c.health?.issues?.[0]||'Mở Quản lý kênh để cấp lại quyền.',
+        action:{agentTarget:'channels'}},{repeat:false});
+    }
+  },[workspace,notify,switching,changingAccount]);
   async function connect(platform,channelId) {
+    if(connecting.current)return;
+    if(!channelId&&workspace.meta?.slots===0){
+      setNotice('Shop đã hết chỗ. Hãy quản lý hạn mức hoặc cấp lại quyền trên kênh có sẵn.');
+      return;
+    }
     if (!workspace.meta?.[platform]) {
       open('meta-config',platform);
       return;
     }
     const query=new URLSearchParams(channelId?{channel:channelId}:{platform});
     query.set('shop',workspace.activeShopId);
+    connecting.current=true;
     try{
-      if(await ensureBrowserSession(3*60_000))window.location.assign('/api/meta/start?'+query);
-      else await refresh();
+      const shop=workspace.activeShopId;
+      if(!await ensureBrowserSession(11*60_000)){
+        await refresh();
+        return;
+      }
+      if(activeShop()!==shop)return;
+      window.location.assign('/api/meta/start?'+query);
     }catch(error){setNotice(error.message);}
+    finally{connecting.current=false;}
   }
   function openAccountHome(user) {
     const destination=accountHome(user);
@@ -375,7 +399,7 @@ export default function SnailChat({ adminArea=false, loginArea=false }) {
     const result=await api('meta/choices','POST',{flow,pages});
     if(result.connected.length) {
       await refresh();
-      setNotice('Đã kết nối '+result.connected.length+' Facebook Page.');
+      setNotice('Đã kết nối '+result.connected.length+' Facebook Page. Kiểm tra webhook trước khi sử dụng.');
     }
     return result;
   }
@@ -495,6 +519,7 @@ export default function SnailChat({ adminArea=false, loginArea=false }) {
     alerts.markRead(item.id);
     if(!item.action)return;
     const {agentTarget,source,pageId}=item.action;
+    if(agentTarget==='channels'){go('channels');return;}
     if(agentTarget==='messages'){
       void api('notifications/open','POST',{kind:'message',id:source}).then(target=>{
         if(activeShop()===workspace.activeShopId&&target.item)navigateNotification('message',target);
