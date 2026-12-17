@@ -17,6 +17,7 @@ export function Training({channel,files,applied,legacy}){
  const [step,go]=useState(0),[tab,select]=useState(0),[edits,edit]=useState({});
  const [busy,progress]=useState(''),[error,fail]=useState(''),[notice,report]=useState('');
  const [turns,chat]=useState([]),[text,write]=useState(''),[confirm,review]=useState(false);
+ const [success,setSuccess]=useState(0),receipt=useRef(null);
  const lock=useRef(false),top=useRef(null);
  const schema=data?.schema??[],docs=data?.draft.docs??[],group=schema[step],doc=docs[tab];
  const industryChanged=docs.length>0&&data.draft.source.general?.industry!==form.industry;
@@ -70,16 +71,29 @@ export function Training({channel,files,applied,legacy}){
     toggle(true);move(recheck?0:incomplete<0?groups.length:incomplete);select(0);
    }
    if(action==='generate'){move(schema.length);select(Math.max(0,schema.findIndex(g=>g.id===extra.only)));}
-   if(action==='apply')applied(res.files);
-   report(({save:'Đã lưu nháp cho Page này.',restore:'Đã phục hồi vào bản nháp. Agent chưa thay đổi.',generate:'Đã tạo và lưu phiên bản mới.',apply:'Đã áp dụng tài liệu. Chế độ Agent giữ nguyên.',edit:'Đã lưu bản chỉnh sửa.'})[action]??'');
+   if(action==='apply'){
+    applied(res.files);
+    setSuccess(res.draft.docs.length);
+    toggle(false);
+    requestAnimationFrame(()=>{
+     receipt.current?.focus({preventScroll:true});
+     top.current?.scrollIntoView({block:'start'});
+    });
+    return;
+   }
+   report(({save:'Đã lưu nháp cho Page này.',restore:'Đã phục hồi vào bản nháp. Agent chưa thay đổi.',generate:'Đã tạo và lưu phiên bản mới.',edit:'Đã lưu bản chỉnh sửa.'})[action]??'');
   }catch(e){fail(e.message);requestAnimationFrame(()=>top.current?.querySelector('[role=alert]')?.scrollIntoView({block:'center'}));}
   finally{progress('');lock.current=false;}
  }
  const message=<div aria-live="polite">{error&&<p className="formerror" role="alert">{error}</p>}{notice&&<p>{notice}</p>}{busy&&<small>{busy==='generate'?'AI đang soạn hướng dẫn…':busy==='test'?'Agent đang trả lời thử…':'Đang xử lý…'}</small>}</div>;
  return <section className="card bot-workspace-card sc-train" ref={top}>
-  <CardHead title="Trợ lý huấn luyện Agent" subtitle={'Soạn hướng dẫn cho '+channel.name+' bằng cách trả lời từng nhóm câu hỏi.'}
-   action={<Button disabled={!!busy||!files} variant={open?'':'primary'} onClick={()=>open?toggle(false):data?toggle(true):act('load')}>{open?'Thu gọn':data?'Tiếp tục':'Mở trợ lý'}</Button>}/>
-  {!open&&message}
+  <CardHead title="Trợ lý huấn luyện Agent" subtitle={success?null:'Soạn hướng dẫn cho '+channel.name+' bằng cách trả lời từng nhóm câu hỏi.'}
+   action={<Button disabled={!!busy||!files} variant={open?'':'primary'} onClick={()=>open?toggle(false):data? (setSuccess(0),toggle(true)):act('load')}>{open?'Thu gọn':success?'Xem và chỉnh sửa':data?'Tiếp tục':'Mở trợ lý'}</Button>}/>
+  {!open&&success>0&&<div className="tr-info tr-row" role="status" ref={receipt} tabIndex={-1}>
+   <strong><span aria-hidden="true" style={{color:'var(--green)'}}>✓ </span>Đã áp dụng thành công {success} tệp .md cho Agent của {channel.name}.</strong>
+   <small>Chế độ trả lời vẫn giữ nguyên.</small>
+  </div>}
+  {!open&&!success&&message}
   {open&&data&&<fieldset disabled={!!busy}>
    <div className="tr-row tr-info">
     <span>{sales?data.count+' sản phẩm trong danh mục · Giá và tồn kho được tra khi trả lời.':'Page nội dung · Không dùng tài liệu bán hàng và sau bán.'}</span>
