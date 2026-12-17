@@ -277,6 +277,18 @@ function idMatches(a,b){
 }
 const s=(value)=>typeof value==='string'||typeof value==='number'?String(value):'';
 export const messageWindow=24*60*60_000;
+export function replyMode(created,contact,actorId,now=Date.now()){
+  if(created>now-messageWindow)return 'standard';
+  if(created<=now-7*messageWindow)return 'closed';
+  return actorId&&contact?.agent_resume_at>now&&contact.takeover_actor?.id===actorId?'human':'takeover';
+}
+
+async function requireHumanReply(item,actorId){
+  const contact=await get(`SELECT agent_resume_at,takeover_actor FROM messenger_contacts
+    WHERE channel_id=$1 AND sender_id=$2 FOR UPDATE`,item.channel_id,item.sender_id);
+  ensure(replyMode(item.created,contact,actorId)==='human',409,
+    'Hãy tiếp quản lại cuộc trò chuyện. Chỉ có thể hỗ trợ thủ công trong 7 ngày từ tin cuối của khách.');
+}
 
 export function postKey(channel,id) {
   const prefix=channel.meta_id+'_';
@@ -729,7 +741,7 @@ async function messengerQuote(item,mid) {
   return {mid,by,text:(text||'Tin nhắn').slice(0,240)};
 }
 
-export async function queueReply(item,reply,messaging=false,requestId=null,{quoteMid='',attachment=null,actorId=null}={}) {
+export async function queueReply(item,reply,messaging=false,requestId=null,{quoteMid='',attachment=null,actorId=null,human=false}={}) {
   ensure(queueEnabled,503,'Hàng đợi phản hồi đang tắt. Hãy bật QUEUE_ENABLED=1 rồi khởi động lại API.');
   if(!messaging){
     const result=await run(`UPDATE comments SET status='queued',reply=$1,automatic=0,automatic_ack=0,reply_error=NULL,queued_by=$3
@@ -737,12 +749,13 @@ export async function queueReply(item,reply,messaging=false,requestId=null,{quot
     ensure(result.changes,409,'Bình luận đã có phản hồi hoặc đang chờ xác nhận từ Meta.');
     return;
   }
-  const cutoff=Date.now()-messageWindow;
+  const cutoff=Date.now()-(human?7:1)*messageWindow;
   ensure(messengerEnabled&&item.created>cutoff,409,'Đã quá 24 giờ để trả lời hoặc Messenger đang tắt.');
   const quote=quoteMid?await messengerQuote(item,quoteMid):null;
   const media=attachment?{type:attachment.type,name:attachment.name,size:attachment.size}:null;
-  const payload=quote||media?JSON.stringify({quote,attachment:media}):null;
+  const payload=human||quote||media?JSON.stringify({quote,attachment:media,human}):null;
   await transaction(async()=>{
+    if(human)await requireHumanReply(item,actorId);
     const actor=actorId?await workActor((await get('SELECT shop_id FROM channels WHERE id=$1',item.channel_id))?.shop_id,actorId):null;
     const result=await run(`UPDATE inbox_messages SET status='queued',reply=$1,automatic=0,automatic_ack=0,reply_error=NULL,
       previous_replies=CASE WHEN status='replied' AND reply IS NOT NULL THEN
@@ -750,7 +763,7 @@ export async function queueReply(item,reply,messaging=false,requestId=null,{quot
           'requestId',reply_request_id,'mid',reply_remote_id,'quote',reply_payload->'quote','attachment',reply_payload->'attachment',
           'actor',CASE WHEN automatic=0 THEN reply_actor END,'automatic',automatic<>0))
         ELSE previous_replies END,reply_request_id=$4,sent_at=NULL,reply_remote_id=NULL,reply_payload=$5,queued_by=$6,reply_actor=$7
-      WHERE id=$2 AND status IN ('review','replied') AND created>$3
+      WHERE id=$2 AND status IN ('review','replied','expired') AND created>$3
         AND ($4::text IS NULL OR (reply_request_id IS DISTINCT FROM $4 AND
           NOT previous_replies @> jsonb_build_array(jsonb_build_object('requestId',$4))))`,reply,item.id,cutoff,requestId,payload,actorId,actor?JSON.stringify(actor):null);
     if(result.changes){
@@ -764,11 +777,13 @@ export async function queueReply(item,reply,messaging=false,requestId=null,{quot
   });
 }
 
-async function sendMessengerPayload(channel,sender,token,message,quoteMid=null){
+async function sendMessengerPayload(channel,sender,token,message,quoteMid=null,humanItem=null){
   ensure(await activePage(channel.id),403,'Shop đang bị khóa hoặc đã hết hạn.');
+  if(humanItem)await requireHumanReply(humanItem,humanItem.queued_by);
+  const mode=humanItem?{messaging_type:'MESSAGE_TAG',tag:'HUMAN_AGENT'}:{messaging_type:'RESPONSE'};
   const result=await graph('fb',pathId(channel.meta_id)+'/messages',{
     token,method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({messaging_type:'RESPONSE',recipient:{id:sender},message,...(quoteMid?{reply_to:{mid:quoteMid}}:{})}),
+    body:JSON.stringify({...mode,recipient:{id:sender},message,...(quoteMid?{reply_to:{mid:quoteMid}}:{})}),
     timeout:12_000,
   });
   return s(result?.message_id);
@@ -843,7 +858,7 @@ async function sendReply(c,item,messaging) {
     const attachmentId=ensure(s(uploaded?.attachment_id),502,'Meta chưa trả mã tệp đính kèm. Hãy gửi lại tệp.');
     message={attachment:{type:attachment.type,payload:{attachment_id:attachmentId}}};
   }
-  return {id:await sendMessengerPayload(c,item.sender_id,token,message,item.reply_payload?.quote?.mid)};
+  return {id:await sendMessengerPayload(c,item.sender_id,token,message,item.reply_payload?.quote?.mid,item.humanReply?item:null)};
 }
 
 const singleLine=(value)=>s(value).replace(/\s+/gu,' ').trim().slice(0,160);
@@ -1016,7 +1031,7 @@ export async function replyTick(messaging=false) {
   await run(`UPDATE ${table} SET status='uncertain',reply_error='Chưa có xác nhận gửi. Hãy đối chiếu trên Meta.'
     WHERE status='sending' AND reply_claim_until<=$1`,now);
   if(messaging){
-    await run("UPDATE inbox_messages SET status='expired',reply=NULL,automatic=0 WHERE status='queued' AND created<=$1",now-messageWindow);
+    await run("UPDATE inbox_messages SET status='expired',reply=NULL,automatic=0 WHERE status='queued' AND created<=$1 AND (automatic<>0 OR queued_by IS NULL OR reply_payload->>'human' IS DISTINCT FROM 'true')",now-messageWindow);
     await run(`DELETE FROM messenger_uploads f USING inbox_messages m WHERE f.message_id=m.id
       AND (m.status NOT IN ('queued','sending') OR f.request_id IS DISTINCT FROM m.reply_request_id)`);
   }
@@ -1265,7 +1280,8 @@ export async function replyTick(messaging=false) {
       }
     }
     if(item.automatic&&messaging&&await manuallyAnswered(item))return finish('review');
-    if(messaging&&item.created<=Date.now()-messageWindow)return finish('expired');
+    item.humanReply=messaging&&!item.automatic&&!!item.queued_by&&item.reply_payload?.human===true;
+    if(messaging&&!item.humanReply&&item.created<=Date.now()-messageWindow)return finish('expired');
     if(messaging&&item.automatic){
       const updated=await run(`UPDATE inbox_messages m SET reply=$3 FROM channels c
         WHERE m.id=$1 AND m.status='sending' AND m.reply_claim_until=$2 AND c.id=m.channel_id
@@ -1320,6 +1336,12 @@ export async function replyTick(messaging=false) {
           return sendReply(c,item,true);
         });
         if(!receipt)return finish('review');
+      }else if(item.humanReply){
+        ensure(c.platform==='fb',409,'Chỉ hỗ trợ Facebook Messenger.');
+        receipt=await transaction(async()=>{
+          await requireHumanReply(item,item.queued_by);
+          return sendReply(c,item,true);
+        });
       }else receipt=await sendReply(c,item,messaging);
       status=receipt.id?'replied':'uncertain';
       if(status==='uncertain')replyError='Meta chưa xác nhận đã gửi phản hồi.';
@@ -1335,7 +1357,7 @@ export async function replyTick(messaging=false) {
         }));
         if(error.subcode)replyError+=' Mã phụ Meta '+error.subcode+'.';
         if(error.code===10||error.code===200){
-          replyError+=' Kiểm tra quyền pages_messaging và quyền nhắn tin của Page.';
+          replyError+=item.humanReply?' Hãy kiểm tra quyền Human Agent của ứng dụng và thời hạn hỗ trợ.':' Kiểm tra quyền pages_messaging và quyền nhắn tin của Page.';
         }
       }
     }

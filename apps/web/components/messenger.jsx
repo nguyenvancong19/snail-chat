@@ -164,8 +164,19 @@ export function MessengerComposer({ item, channel, save, quote, setQuote, templa
   const [busy,setBusy]=useState(false), [error,setError]=useState('');
   const request=useRef(null), input=useRef(null);
   const {items,error:templateError}=useTemplates(channel.quickRepliesEnabled?channel.id:null,templateRevision);
-  const expired=item.status==='expired'||item.created<=Date.now()-86_400_000;
-  const canSend=channel.messenger&&!expired&&['review','replied'].includes(item.status);
+  const sending=useRef(false);
+  const mode=item.replyMode??(item.created>Date.now()-86_400_000?'standard':'closed');
+  const human=mode==='human';
+  const canSend=channel.messenger&&(human||mode==='standard')&&['review','replied','expired'].includes(item.status);
+  const hint=!channel.messenger?'Kênh chưa bật Messenger.':
+    mode==='closed'?'Đã quá 7 ngày. Bạn có thể soạn nháp và gửi khi khách nhắn lại.':
+    mode==='takeover'?'Đã quá 24 giờ. Hãy tiếp quản để trả lời yêu cầu của khách trong vòng 7 ngày.':
+    human?'Đang hỗ trợ thủ công trong 7 ngày. Chỉ trả lời yêu cầu của khách, không gửi quảng cáo.':'';
+  const [copied,setCopied]=useState(false);
+  async function copyDraft(){
+    try{await navigator.clipboard.writeText(text);setCopied(true);}
+    catch{input.current?.select();setError('Hãy sao chép phần văn bản đã chọn.');}
+  }
   const command=/^\/([a-z\d_-]*)$/i.exec(text.trim())?.[1].toLowerCase();
   const suggestions=command===undefined?[]:items.filter((item)=>item.command.startsWith(command)).slice(0,8);
   const exact=suggestions.find((item)=>item.command===command);
@@ -199,7 +210,7 @@ export function MessengerComposer({ item, channel, save, quote, setQuote, templa
   }
   async function submit(event) {
     event.preventDefault();
-    if(!canSend||busy||imageTemplate&&!channel.quickRepliesEnabled)return;
+    if(sending.current||!canSend||busy||imageTemplate&&!channel.quickRepliesEnabled)return;
     if(!file&&!imageTemplate&&command!==undefined){
       if(exact)insertTemplate(exact);
       else setError('Chưa có mẫu cho lệnh này. Tạo mẫu trong Chat nhanh.');
@@ -212,13 +223,14 @@ export function MessengerComposer({ item, channel, save, quote, setQuote, templa
       request.current={file,reply,templateCommand,quoteMid:quote?.mid,itemId:item.id,id:crypto.randomUUID()};
     }
     const current=request.current;
-    const payload={id:current.itemId,kind:'message',reply,requestId:current.id,...(templateCommand?{templateCommand}:{}),...(current.quoteMid?{quoteMid:current.quoteMid}:{})};
+    const payload={id:current.itemId,kind:'message',mode,reply,requestId:current.id,...(templateCommand?{templateCommand}:{}),...(current.quoteMid?{quoteMid:current.quoteMid}:{})};
     let body=payload;
     if(file){
       body=new FormData();
       for(const [key,value] of Object.entries(payload))body.set(key,value);
       body.set('attachment',file);
     }
+    sending.current=true;
     setBusy(true);setError('');
     try{
       await save('replies',body);
@@ -231,22 +243,31 @@ export function MessengerComposer({ item, channel, save, quote, setQuote, templa
       if(error.status>=400&&error.status<500)request.current=null;
       setError(error.message);
     }
-    finally{setBusy(false);}
+    finally{
+      sending.current=false;
+      setBusy(false);
+      requestAnimationFrame(()=>{if(document.activeElement===document.body)input.current?.focus({preventScroll:true});});
+    }
   }
-  return <form className="inbox-reply messenger-composer" onSubmit={submit}>
+  return <form className="inbox-reply messenger-composer"  onSubmit={submit}>
     {quote&&<div className="messenger-composer-quote">
       <blockquote className="messenger-quote"><small>{t('reply')} {quote.by==='page'?'Page':copy("khách")}</small><p>{quote.text}</p></blockquote>
       <Button icon="x" variant="subtle" aria-label={t('removeQuote')} disabled={busy} onClick={()=>setQuote(null)}/>
     </div>}
-    {canSend&&<BotReplyPicker item={reviewItem} channel={channel}
+    {canSend&&!human&&<BotReplyPicker item={reviewItem} channel={channel}
       rules={channel.messageBotMode==='rules'?channel.messageBotPolicy?.rules.filter((rule)=>rule.enabled!==false&&rule.action!=='ignore'):[]}
       onInsert={(text)=>insertTemplate({text})} disabled={busy||!!file}/>}
     <label><span>{t('messageAs')} <strong>{channel.name}</strong></span>
-      <textarea ref={input} value={text} onChange={(event)=>changeText(event.target.value)} maxLength={1000} rows={3}
-        disabled={!canSend||busy||!!imageTemplate} placeholder={t(channel.quickRepliesEnabled?'writeMessage':'writeReply')}
+      <textarea ref={input} value={text} onChange={(event)=>{setCopied(false);changeText(event.target.value);}} maxLength={1000} rows={3}
+        aria-describedby="messenger-help" disabled={busy||!!imageTemplate} placeholder={t(channel.quickRepliesEnabled?'writeMessage':'writeReply')}
         onKeyDown={(event)=>{
-          if(!event.nativeEvent.isComposing&&!event.shiftKey&&exact&&(event.key==='Enter'||event.key==='Tab')){
+          if(event.nativeEvent.isComposing||event.nativeEvent.keyCode===229||event.shiftKey||
+            event.altKey||event.ctrlKey||event.metaKey)return;
+          if(event.key==='Tab'&&exact&&canSend){
             event.preventDefault();insertTemplate(exact);
+          }else if(event.key==='Enter'&&canSend){
+            event.preventDefault();
+            if(!event.repeat)event.currentTarget.form.requestSubmit();
           }
         }}/>
     </label>
@@ -264,13 +285,17 @@ export function MessengerComposer({ item, channel, save, quote, setQuote, templa
       <Button icon="x" variant="subtle" aria-label={t('removeFile')} disabled={busy} onClick={()=>setFile(null)}/>
     </div>}
     {error&&<p className="formerror" role="alert">{copy(error)}</p>}
-    {expired&&<small className="dim">{t('expiredConversation')}</small>}
+    <small id="messenger-help" className="dim" role="status">
+      {hint&&<span>{copy(hint)} </span>}
+      {canSend&&copy('Enter để gửi · Shift + Enter để xuống dòng')}
+    </small>
     <div className="messenger-compose-actions">
       <label className="button messenger-file-picker">
         {t('attach')}
         <input type="file" aria-label={t('attachFiles')} accept={fileExtensions}
           disabled={!canSend||busy} onChange={chooseFile}/>
       </label>
+      {!canSend&&!!text.trim()&&<Button type="button" onClick={copyDraft}>{copy(copied?'Đã sao chép':'Sao chép')}</Button>}
       <Button type="submit" variant="primary" icon="send" disabled={!canSend||busy||(!file&&!imageTemplate&&!text.trim())}>
         {t(busy?'processing':file?'sendFile':'sendMessage')}
       </Button>

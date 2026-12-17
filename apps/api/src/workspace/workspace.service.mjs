@@ -9,7 +9,7 @@ import { ensureDefaultShop, pageGrants, requireShop, usableShop, userShops, work
 import { shopNameDetails } from '../shops/names.mjs';
 import { pendingInvitations } from '../shops/members.mjs';
 import { choicesOf, ensure, publicUser, string } from '../http/validation.mjs';
-import { configured, facebookCommentRoot, messageWindow, messengerEnabled, postBot, privateReplyWindow, queueEnabled } from '../meta/meta.mjs';
+import { configured, facebookCommentRoot, replyMode, messageWindow, messengerEnabled, postBot, privateReplyWindow, queueEnabled } from '../meta/meta.mjs';
 
 function viewActivity(row, messaging, now, ai, owner=false) {
   let status=row.status;
@@ -182,7 +182,10 @@ export async function activity(user,{kind,channel,status,before,sender='',thread
     pageIds,channel,status,messaging,now-messageWindow,before?.created??Number.MAX_SAFE_INTEGER,before?.id??'',sender);
   const ai=agentIncluded(await shopFeatures(user.currentShop.id));
   const owner=user.memberRole==='OWNER';
-  const items=rows.slice(0,limit).map((row)=>viewActivity(row,messaging,now,ai,owner));
+  const items=rows.slice(0,limit).map((row)=>({
+    ...viewActivity(row,messaging,now,ai,owner),
+    ...(messaging?{replyMode:replyMode(row.created,row,user.id,now)}:{})
+  }));
   const last=items.at(-1);
   const next=rows.length>limit?last.created+':'+last.id:null;
   if(messaging&&sender&&!threads){

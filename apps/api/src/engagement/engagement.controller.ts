@@ -312,7 +312,7 @@ export class EngagementController {
       type:'image', name:template.image_name, contentType:template.image_type,
       size:template.image_data.length, data:template.image_data,
     } : null;
-    await queueReply(item, reply, messaging, requestId || null, { quoteMid, attachment, actorId: req.actor.id });
+    await queueReply(item, reply, messaging, requestId || null, { quoteMid, attachment, actorId: req.actor.id, human: messaging && body.mode === 'human' });
     return json(res, 200, { ok: true });
   }
 }

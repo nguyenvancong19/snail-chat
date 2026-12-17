@@ -575,7 +575,7 @@ function ThreadMessages({ item, channel, save, revision, templateRevision, focus
       followLatest.current=area.scrollHeight-area.scrollTop-area.clientHeight<60;
       if(!followLatest.current&&area.scrollTop<80&&!history.error)loadOlder();
     }}><MessengerTimeline customer={contact.author} canRespond={channel.permissions?.includes('chat:reply')} latestId={latest?.items[0]?.id} aiToolsEnabled={channel.aiToolsEnabled} productReviewEnabled={channel.purpose==='sales'} outbound={result?.outbound} focusMid={focus?.mid} items={result && focus && !result.items.some((entry)=>entry.id===focus.id)?[...result.items,focus]:result?.items} selectedMid={quote?.mid} onQuote={channel.permissions?.includes('chat:reply')?setQuote:undefined}/></div>
-    {channel.permissions?.includes('chat:reply')&&<MessengerComposer {...{channel,save,quote,setQuote,templateRevision}} item={{...item,customerName:contact.customerName,author:contact.author}}
+    {channel.permissions?.includes('chat:reply')&&<MessengerComposer {...{channel,save,quote,setQuote,templateRevision}} item={contact}
       reviewItem={result?.items.find((message)=>message.mid===(quote?.by==='customer'?quote.mid:item.mid))??item}/>}
   </>;
 }
