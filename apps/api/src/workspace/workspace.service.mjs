@@ -22,7 +22,8 @@ function viewActivity(row, messaging, now, ai, owner=false) {
       privateReplyAutomatic:!!row.private_automatic,privateReplyDraft:ai?row.private_ai_draft??null:null,
       privateReplyInWindow:row.created>now-privateReplyWindow}),
     customerName:messaging?row.display_name??null:null,
-    id:row.id,channelId:row.channel_id,author:messaging?(row.display_name||'Khách Messenger · '+row.sender_id):row.author,
+    ...(messaging?{avatar:row.profile_avatar??null,...(owner?{nickname:row.nickname??'',nicknameVersion:row.nickname_version}:{})}:{}),
+    id:row.id,channelId:row.channel_id,author:messaging?(row.profile_label||row.display_name||'Khách Messenger'):row.author,
     source:messaging?null:row.post_title||row.media_id||null,mediaId:messaging?null:row.media_id||row.post_remote_id||null,
     senderId:messaging?row.sender_id:null,greeting:messaging?row.greeting:null,
     ...(messaging?{orderReview:ai?row.order_review??null:null,reviewReply:row.reply_request_id==='product-review-'+row.id,mid:row.remote_id,quoteMid:row.inbound_quote_mid,attachments:row.attachments,
@@ -163,7 +164,7 @@ export async function activity(user,{kind,channel,status,before,sender='',thread
     ? 'SELECT DISTINCT ON (channel_id,sender_id) * FROM visible ORDER BY channel_id,sender_id,created DESC,id DESC'
     : 'SELECT * FROM visible';
   const rows=await all(`WITH visible AS (
-    SELECT m.* ${messaging?',contact.display_name,contact.agent_resume_at,contact.takeover_actor':',p.title AS post_title,COALESCE(p.alias_id,p.remote_id) AS post_remote_id,l.parent_key'} FROM ${table} m
+    SELECT m.* ${messaging?',contact.display_name,contact.nickname,contact.nickname_version,contact.profile_label,contact.profile_avatar,contact.agent_resume_at,contact.takeover_actor':',p.title AS post_title,COALESCE(p.alias_id,p.remote_id) AS post_remote_id,l.parent_key'} FROM ${table} m
     JOIN channels c ON c.id=m.channel_id ${messaging
       ?'LEFT JOIN messenger_contacts contact ON contact.channel_id=m.channel_id AND contact.sender_id=m.sender_id'
       :`LEFT JOIN posts p ON p.id=m.post_id
@@ -296,7 +297,7 @@ const notificationEvents=`
     COALESCE(m.media_id,p.alias_id,p.remote_id) AS media_id,p.title AS post_title
   FROM comments m JOIN channels c ON c.id=m.channel_id LEFT JOIN posts p ON p.id=m.post_id WHERE c.id=ANY($4::text[])
   UNION ALL
-  SELECT 'message',m.id,m.channel_id,c.name,COALESCE(mc.display_name,'Khách Messenger'),
+  SELECT 'message',m.id,m.channel_id,c.name,COALESCE(mc.profile_label,'Khách Messenger'),
     COALESCE(NULLIF(m.text,''),m.attachments->0->>'name','Tệp đính kèm'),m.created,NULL,NULL
   FROM inbox_messages m JOIN channels c ON c.id=m.channel_id
   LEFT JOIN messenger_contacts mc ON mc.channel_id=m.channel_id AND mc.sender_id=m.sender_id WHERE c.id=ANY($5::text[])`;

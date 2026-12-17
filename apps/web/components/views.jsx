@@ -1,5 +1,6 @@
 'use client';
 
+import { CustomerAvatar, CustomerProfile } from './customer-profile.jsx';
 import { CustomerMemory } from './chat-memory.jsx';
 import { ListPagination, listPageSize, useListPage } from './list-pagination.jsx';
 
@@ -548,7 +549,13 @@ function ThreadMessages({ item, channel, save, revision, templateRevision, focus
       if(area)anchor.current={height:area.scrollHeight,top:area.scrollTop};
     });
   }
+  const contact=latest?.items?.[0]??item;
   return <>
+    <header className="inbox-detail-header" style={{flexWrap:'wrap'}}>
+      <CustomerProfile item={contact} channel={channel}/>
+      {!!channel.memory?.days&&<CustomerMemory channel={channel} sender={item.senderId} name={contact.author}/>}
+      <Chip status={item.status}>{copy(activityLabels[item.status])}</Chip>
+    </header>
     {channel.aiToolsEnabled&&channel.messenger&&channel.messageBotMode!=='off'&&
       <ConversationTakeover item={item} openPlans={openPlans} lastReplyError={latest?.items[0]?.replyError} resumeAt={latest?.items[0]?.agentResumeAt??item.agentResumeAt??0}
         takeoverActor={latest?.items[0]?latest.items[0].takeoverActor:item.takeoverActor} canReply={channel.permissions?.includes('chat:reply')}/>}
@@ -567,8 +574,8 @@ function ThreadMessages({ item, channel, save, revision, templateRevision, focus
       const area=event.currentTarget;
       followLatest.current=area.scrollHeight-area.scrollTop-area.clientHeight<60;
       if(!followLatest.current&&area.scrollTop<80&&!history.error)loadOlder();
-    }}><MessengerTimeline canRespond={channel.permissions?.includes('chat:reply')} latestId={latest?.items[0]?.id} aiToolsEnabled={channel.aiToolsEnabled} productReviewEnabled={channel.purpose==='sales'} outbound={result?.outbound} focusMid={focus?.mid} items={result && focus && !result.items.some((entry)=>entry.id===focus.id)?[...result.items,focus]:result?.items} selectedMid={quote?.mid} onQuote={channel.permissions?.includes('chat:reply')?setQuote:undefined}/></div>
-    {channel.permissions?.includes('chat:reply')&&<MessengerComposer {...{item,channel,save,quote,setQuote,templateRevision}}
+    }}><MessengerTimeline customer={contact.author} canRespond={channel.permissions?.includes('chat:reply')} latestId={latest?.items[0]?.id} aiToolsEnabled={channel.aiToolsEnabled} productReviewEnabled={channel.purpose==='sales'} outbound={result?.outbound} focusMid={focus?.mid} items={result && focus && !result.items.some((entry)=>entry.id===focus.id)?[...result.items,focus]:result?.items} selectedMid={quote?.mid} onQuote={channel.permissions?.includes('chat:reply')?setQuote:undefined}/></div>
+    {channel.permissions?.includes('chat:reply')&&<MessengerComposer {...{channel,save,quote,setQuote,templateRevision}} item={{...item,customerName:contact.customerName,author:contact.author}}
       reviewItem={result?.items.find((message)=>message.mid===(quote?.by==='customer'?quote.mid:item.mid))??item}/>}
   </>;
 }
@@ -737,11 +744,6 @@ function ActivityDetail({ item, channel, kind, save, activityVersion, templateRe
     <CommentThread {...{item,channel,save,activityVersion,focus,onHandled}}/>
   </section>;
   return <section className="card inbox-detail" aria-label={t('conversations')}>
-    <header className="inbox-detail-header" style={{flexWrap:'wrap'}}><PageAvatar channel={channel}/>
-      <div style={{minWidth:100}}><h2>{item.author}</h2><small>{channel.name} · PSID {item.senderId}</small></div>
-      {!!channel.memory?.days&&<CustomerMemory key={channel.id+":"+item.senderId} channel={channel} sender={item.senderId} name={item.author}/>}
-      <Chip status={item.status}>{copy(activityLabels[item.status])}</Chip>
-    </header>
     <ThreadMessages key={item.channelId+':'+item.senderId} {...{item,channel,save,templateRevision,focus,openPlans}} revision={activityVersion}/>
     {item.status==='working'&&<p className="dim" role="status">{copy("Đang gửi phản hồi…")}</p>}
   </section>;
@@ -839,7 +841,7 @@ function ActivityItems({ kind, channel, status, state, save, activityVersion, te
           const source=state.channels.find((c)=>c.id===item.channelId);
           return <button type="button" className="inbox-row" key={key(item)} aria-pressed={key(current)===key(item)}
             onClick={()=>{setShowTarget(false);setSelected(key(item));}}>
-            <PageAvatar channel={source}/>
+            <CustomerAvatar item={item}/>
             <span className="inbox-row-copy"><strong>{item.author}</strong><span>{source?.name}</span>
               <small>{item.text||item.attachments?.[0]?.name}</small></span>
             {item.agentResumeAt>Date.now()?<Chip status="review">{item.takeoverActor?item.takeoverActor.code||copy('Chủ Shop'):copy('Tiếp quản')}</Chip>:

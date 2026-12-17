@@ -105,12 +105,12 @@ function messagePreview(message) {
   return message.text||message.attachments?.[0]?.name||'Tin nhắn';
 }
 
-export function MessengerTimeline({ items, outbound=[], onQuote, selectedMid, focusMid, aiToolsEnabled, canRespond, latestId, productReviewEnabled=true }) {
+export function MessengerTimeline({ customer, items, outbound=[], onQuote, selectedMid, focusMid, aiToolsEnabled, canRespond, latestId, productReviewEnabled=true }) {
   const {intl,copy,t}=useDisplayLocale();
   const entries=(items??[]).toReversed().flatMap((message)=>{
     const reply=message.reply||message.replyAttachment;
     return [
-      {key:message.id,mid:message.mid,by:'customer',text:message.text,created:message.created,
+      {key:message.id,mid:message.mid,by:'customer',label:customer,text:message.text,created:message.created,
         attachments:message.attachments,quoteMid:message.quoteMid,botCategory:message.botCategory,
         review:productReviewEnabled?message.orderReview:null,status:message.status,paused:message.agentResumeAt>Date.now(),
         replyError:message.status!=='replied'?message.replyError:null},
@@ -143,10 +143,10 @@ export function MessengerTimeline({ items, outbound=[], onQuote, selectedMid, fo
             onClick={()=>onQuote({mid:entry.mid,by:entry.by,text:messagePreview(entry).slice(0,240)})}>{t('reply')}</Button>}
         </div>
         {(quoted||entry.quoteMid)&&<blockquote className="messenger-quote">
-          <small>{quoted?.by==='page'?'Page':quoted?.by==='customer'?copy("Khách"):copy("Tin được trích dẫn")}</small>
+          <small>{quoted?.by==='page'?'Page':quoted?.by==='customer'?(customer||copy("Khách")):copy("Tin được trích dẫn")}</small>
           {quoted&&<p>{messagePreview(quoted)}</p>}
         </blockquote>}
-        {aiToolsEnabled===true&&entry.botCategory&&<small className="bot-category">{copy(entry.botCategory)}</small>}
+        {aiToolsEnabled===true&&entry.botCategory&&!/^ai agent$/i.test(entry.botCategory)&&<small className="bot-category">{copy(entry.botCategory)}</small>}
         {entry.text&&<p>{entry.text}</p>}
         <MessageAttachments attachments={entry.attachments}/>
         {entry.replyError&&(!entry.review||entry.review.decision)&&<p className="notice">{copy(entry.replyError)}</p>}

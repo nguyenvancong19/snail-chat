@@ -1,3 +1,4 @@
+import { syncProfiles } from './contact-profiles.mjs';
 import { recall } from '../ai/chat-memory.mjs';
 import { skipRepeat } from '../ai/memory-context.mjs';
 import { recordWorkEvent, workActor } from '../shops/work-activity.mjs';
@@ -198,6 +199,7 @@ async function attach(user,channelId,p,choice){
     const handle=String(choice.handle||choice.id).slice(0,200);
     const token=seal(choice.token);
     if(target){
+      if(messenger)await run('UPDATE messenger_contacts SET profile_refresh_at=0,profile_failures=0 WHERE channel_id=$1 AND (display_name IS NULL OR profile_error IS NOT NULL)',target);
       await run('UPDATE channels SET name=$1,handle=$2,meta_id=$3,token=$4,expires=$5,webhook=1,messenger=$6,meta_checked_at=NULL,meta_health=NULL,meta_check_after=NULL,inbound_comment_at=NULL,inbound_message_at=NULL WHERE id=$7',
         name,handle,choice.id,token,choice.expires??null,Number(messenger),target);
     }else{
@@ -422,7 +424,7 @@ async function storeMessage(c,event) {
       WHERE channel_id=$1 AND sender_id=$2 AND id<>$3),0))
     ON CONFLICT (channel_id,sender_id) DO NOTHING`,c.id,sender,item.id);
   const contact=await get('SELECT last_inbound,agent_resume_at FROM messenger_contacts WHERE channel_id=$1 AND sender_id=$2 FOR UPDATE',c.id,sender);
-  await run('UPDATE messenger_contacts SET last_inbound=GREATEST(last_inbound,$3) WHERE channel_id=$1 AND sender_id=$2',c.id,sender,created);
+  await run('UPDATE messenger_contacts SET last_inbound=GREATEST(last_inbound,$3),profile_refresh_at=CASE WHEN profile_checked<$4 AND last_inbound<$4 THEN 0 ELSE profile_refresh_at END WHERE channel_id=$1 AND sender_id=$2',c.id,sender,created,Date.now()-86400000);
   if(expired||c.message_bot_mode==='off')return;
   if(!agentCanAnswer(created,contact?.agent_resume_at)){
     await run('UPDATE inbox_messages SET bot_category=$2 WHERE id=$1',item.id,agentTakeoverNote);
@@ -846,34 +848,13 @@ async function sendReply(c,item,messaging) {
 
 const singleLine=(value)=>s(value).replace(/\s+/gu,' ').trim().slice(0,160);
 
-async function lookupMessengerName(channel,sender) {
-  const token=validToken(channel);
-  try{
-    const result=await graph('fb',pathId(channel.meta_id)+'/conversations',{
-      token,fields:'participants',params:{platform:'messenger',user_id:sender,limit:1},timeout:2_000,
-    });
-    const participant=result?.data?.[0]?.participants?.data?.find((entry)=>s(entry.id)===sender);
-    const name=singleLine(participant?.name);
-    if(name)return name;
-  }catch(error){
-    if(!(error instanceof MetaError))throw error;
-  }
-  const profile=await graph('fb',pathId(sender),{token,fields:'first_name,last_name',timeout:1_500});
-  const first=singleLine(profile?.first_name),last=singleLine(profile?.last_name);
-  return first&&last?singleLine(first+' '+last):'';
+export async function syncMessengerProfiles(){
+  if(messengerEnabled&&configured('fb'))await syncProfiles(graph,validToken,metaImage);
 }
 
 async function messengerName(channel,sender) {
-  const contact=await get('SELECT display_name,profile_refresh_at FROM messenger_contacts WHERE channel_id=$1 AND sender_id=$2',
-    channel.id,sender);
-  if(contact?.profile_refresh_at>Date.now())return contact.display_name;
-  let name='';
-  try{name=await lookupMessengerName(channel,sender);}
-  catch(error){if(!(error instanceof MetaError||error instanceof AppError))throw error;}
-  const refreshAfter=name?messageWindow:15*60_000;
-  await run(`UPDATE messenger_contacts SET display_name=$1,profile_refresh_at=$2
-    WHERE channel_id=$3 AND sender_id=$4`,name||null,Date.now()+refreshAfter,channel.id,sender);
-  return name;
+  const contact=await get('SELECT display_name FROM messenger_contacts WHERE channel_id=$1 AND sender_id=$2',channel.id,sender);
+  return singleLine(contact?.display_name).replace(/[{}]/g,'');
 }
 
 async function queueVerificationNotices() {
@@ -1123,7 +1104,7 @@ export async function replyTick(messaging=false) {
           if(!automationAllowed(plan,item.created))return finish('review',automationPauseNote(plan));
           const tracking=c.page_purpose==='sales'&&plan.order_management&&await shipmentCustomerReply(c.id,item.sender_id,item.text,history);
           result=tracking?{action:'reply',reply:tracking}:
-            await runSalesAgent(c,policy,item.text,prompt);
+            await runSalesAgent(c,policy,item.text,{...prompt,customerName:c.message_personalize?await messengerName(c,item.sender_id):''});
           if(!await currentMemory())return finish('review','Bộ nhớ vừa thay đổi.');
           if(!tracking&&result?.action==='reply'&&!memory?.note){
             const known=Object.fromEntries(Object.entries(memory?.facts??{}).filter(([,fact])=>!fact.sku||fact.sku===result.sku));

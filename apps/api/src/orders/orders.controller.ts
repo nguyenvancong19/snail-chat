@@ -202,11 +202,12 @@ export class OrdersController {
       WHERE o.channel_id=$1 AND (o.sender_id=$2 OR
         regexp_replace(regexp_replace(o.phone,'[^0-9]','','g'),'^84(?=[0-9]{9}$)','0')=$3)
       GROUP BY o.sender_id,2,b.verified_at ORDER BY last_order DESC LIMIT 30`,channel.id,search,phone):[];
-    const verified=search?await all(`SELECT sender_id,phone,verified_at FROM verified_buyers
-      WHERE channel_id=$1 AND (sender_id=$2 OR phone=$3) ORDER BY verified_at DESC LIMIT 30`,channel.id,search,phone):[];
+    const verified=search?await all(`SELECT b.sender_id,b.phone,b.verified_at,mc.profile_label AS customer FROM verified_buyers b
+      LEFT JOIN messenger_contacts mc ON mc.channel_id=b.channel_id AND mc.sender_id=b.sender_id
+      WHERE b.channel_id=$1 AND (b.sender_id=$2 OR b.phone=$3) ORDER BY b.verified_at DESC LIMIT 30`,channel.id,search,phone):[];
     for(const buyer of verified){
       if(!customers.some((item)=>item.sender_id===buyer.sender_id&&item.phone===buyer.phone))
-        customers.push({...buyer,customer:'Khách Messenger',purchases:0});
+        customers.push({...buyer,customer:buyer.customer||'Khách Messenger',purchases:0});
     }
     const last=rows[pageSize-1];
     return json(res,200,{items:rows.slice(0,pageSize),customers,next:rows.length>pageSize?last.confirmed_at+':'+last.code:null});
@@ -257,7 +258,7 @@ export class OrdersController {
   @Get('verification/contacts')
   async verificationContacts(@Req() req: AppRequest, @Res() res: Response, @Query('channel') id: string) {
     const channel=await access(req.actor,string(id,50,{required:true}));
-    const items=await all(`SELECT sender_id,display_name FROM messenger_contacts WHERE channel_id=$1
+    const items=await all(`SELECT sender_id,profile_label AS display_name FROM messenger_contacts WHERE channel_id=$1
       ORDER BY last_inbound DESC,sender_id LIMIT 30`,channel.id);
     return json(res,200,{items});
   }

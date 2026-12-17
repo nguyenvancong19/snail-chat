@@ -4,10 +4,12 @@ import { activateScheduledPlans } from '../billing/plan-changes.mjs';
 import { syncGhnOrders } from '../orders/ghn-auto.mjs';
 import { stopPageEvents } from '../shops/page-events.mjs';
 import { db, run } from '../db/store.mjs';
-import { checkDueChannels, privateCommentAiTick, queueEnabled, refreshInstagram, replyTick, syncFacebookComments } from './meta.mjs';
+import { syncMessengerProfiles, checkDueChannels, privateCommentAiTick, queueEnabled, refreshInstagram, replyTick, syncFacebookComments } from './meta.mjs';
 
 @Injectable()
 export class QueueService implements OnModuleInit, OnModuleDestroy {
+  private profileTimer?: ReturnType<typeof setInterval>;
+  private profileWork?: Promise<unknown>;
   private memoryTimer?: ReturnType<typeof setInterval>;
   private memoryWork?: Promise<unknown>;
   private healthTimer?: ReturnType<typeof setInterval>;
@@ -38,6 +40,13 @@ export class QueueService implements OnModuleInit, OnModuleDestroy {
     billingTick();
     this.billingTimer=setInterval(billingTick,5000);
     if (!queueEnabled) return;
+    const profiles=()=>{
+      if(this.profileWork)return;
+      this.profileWork=syncMessengerProfiles().catch(error=>console.warn('Messenger profiles',error.code??error.name))
+        .finally(()=>{this.profileWork=undefined;});
+    };
+    profiles();
+    this.profileTimer=setInterval(profiles,5000);
     this.memoryTimer=setInterval(()=>{
       if(this.memoryWork)return;
       this.memoryWork=memoryTick().catch(error=>console.warn('Memory job',error.code??error.name))
@@ -89,6 +98,7 @@ export class QueueService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleDestroy() {
+    clearInterval(this.profileTimer);
     clearInterval(this.memoryTimer);
     clearInterval(this.healthTimer);
     clearInterval(this.billingTimer);
@@ -98,7 +108,7 @@ export class QueueService implements OnModuleInit, OnModuleDestroy {
     clearInterval(this.commentSyncTimer);
     clearInterval(this.cleanupTimer);
     clearInterval(this.ghnTimer);
-    await Promise.allSettled([this.memoryWork,this.healthWork,this.billingWork,this.privateAiWork,this.work, this.messageWork, this.commentSyncWork, this.cleanupWork, this.ghnWork]);
+    await Promise.allSettled([this.profileWork,this.memoryWork,this.healthWork,this.billingWork,this.privateAiWork,this.work, this.messageWork, this.commentSyncWork, this.cleanupWork, this.ghnWork]);
     await stopPageEvents();
     await db.end();
   }

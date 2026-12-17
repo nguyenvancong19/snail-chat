@@ -121,7 +121,7 @@ function relevantExcerpt(content,terms,limit){
   return excerpts.sort((a,b)=>a.index-b.index).map(part=>part.value).join('\n');
 }
 
-export async function runSalesAgent(channel,policy,text,{context='',history=[],memory,type='message',resolvePhoto}={}){
+export async function runSalesAgent(channel,policy,text,{context='',history=[],memory,customerName='',type='message',resolvePhoto}={}){
   const salesPage=channel.page_purpose==='sales';
   const comment=policy.unifiedAgent&&type==='comment';
   const normalized=words(text);
@@ -201,7 +201,10 @@ export async function runSalesAgent(channel,policy,text,{context='',history=[],m
     catalog,
   });
   const generate=async(prompt)=>{
-    try{return await completeJson({...config,shopId:channel.shop_id},memory?prompt+" "+memoryInstruction:prompt,input,650);}
+    try{
+      const personal=customerName?' Có thể dùng {{customer_name}} khi cần xưng hô. Không tự đoán tên hoặc giới tính.':'';
+      return await completeJson({...config,shopId:channel.shop_id},prompt+personal+(memory?' '+memoryInstruction:''),input,650);
+    }
     catch(error){if(!clearProductQuestion)throw error;return null;}
   };
   let result=await generate(instruction);
@@ -311,6 +314,6 @@ export async function runSalesAgent(channel,policy,text,{context='',history=[],m
   const values=product?productValues(product):{};
   if(route==='public'&&type==='comment'&&policy.unifiedAgent&&
     /[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:\+?\d[ .()-]*){8,}/i.test(reply))return {action:'handoff'};
-  const rendered=reply.replace(/\{\{(price|stock|hours|address|contact|offer)\}\}/g,(placeholder,key)=>values[key]??facts[key]??placeholder);
+  const rendered=reply.replace(/\{\{customer_name\}\}/g,()=>customerName||'bạn').replace(/\{\{(price|stock|hours|address|contact|offer)\}\}/g,(placeholder,key)=>values[key]??facts[key]??placeholder);
   return /\{\{/.test(rendered)||rendered.length>1000?handoff('Câu trả lời chứa trường dữ liệu chưa có hoặc vượt giới hạn.'):{action:result.action,reply:rendered,route,...(product?{sku:product.sku}:{})};
 }

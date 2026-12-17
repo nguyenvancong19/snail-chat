@@ -97,7 +97,7 @@ export async function workDetails(user,{channel,days,person,role,page}) {
   if(channel)ensure(await get('SELECT 1 FROM channels WHERE id=$1 AND shop_id=$2',channel,shop),404,'Không tìm thấy Page.');
   const result=await readPage(`SELECT e.id,e.channel_id AS "channelId",COALESCE(c.name,e.channel_name) AS "channelName",
     e.kind,e.subject,e.at,e.actor,
-    CASE WHEN e.kind='order' THEN o.customer ELSE mc.display_name END AS customer,
+    CASE WHEN e.kind='order' THEN o.customer ELSE mc.profile_label END AS customer,
     o.archived_at IS NOT NULL AS archived,
     CASE WHEN e.kind='order' THEN o.code IS NOT NULL ELSE mc.sender_id IS NOT NULL END AS "targetExists"
     FROM shop_work_events e

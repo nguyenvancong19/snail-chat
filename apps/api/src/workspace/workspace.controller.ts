@@ -2,6 +2,7 @@ import { workDetails, workOverview } from '../shops/work-activity.mjs';
 import { pageNumber, pageSize } from '../db/pagination.mjs';
 import { ownerOnly } from '../shops/tenant.mjs';
 import { listAlertSounds, readAlertSound, resetAlertSound, soundKind, soundUploadLimit, toggleAlertSound, uploadAlertSound } from '../shops/alert-sounds.mjs';
+import { changeNickname } from '../meta/contact-profiles.mjs';
 import { configureMemory, memoryView, updateNote } from '../ai/chat-memory.mjs';
 import { requirePlanFeature, requireAgentFeature } from '../billing/plan-features.mjs';
 import { Controller, Delete, Get, Param, Patch, Post, Query, Req, Res } from '@nestjs/common';
@@ -30,6 +31,16 @@ export class WorkspaceController {
   @Get('bootstrap')
   async bootstrap(@Req() req: AppRequest, @Res() res: Response) {
     return json(res, 200, await bootstrap(req.actor, req.get('x-shop-id'), req.get('x-snailchat-account-list')==='paged'));
+  }
+
+  @Post('messenger/nickname')
+  async nickname(@Req() req: AppRequest) {
+    ownerOnly(req.actor);
+    await requirePlanFeature(req.actor.currentShop.id,'messages');
+    const body=await jsonBody(req,2048);
+    const channel=await access(req.actor,string(body.channel,50,{required:true}),'chat:read');
+    ensure(channel.platform==='fb',400,'Kênh không hỗ trợ Messenger.');
+    return changeNickname(channel,body);
   }
 
   private async memoryChannel(req: AppRequest, id: string, edit=false) {
