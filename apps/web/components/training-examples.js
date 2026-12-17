@@ -1,4 +1,9 @@
 export const examples={
+ comboMode:['','Nhẹ nhàng chỉ tư vấn theo yêu cầu. Chủ động có thể gợi ý mua kèm ngay cả khi khách chỉ chọn một món.'],
+ comboLimit:['','Số lựa chọn tối đa trong một lần báo giá.'],
+ comboExtra:['','Chỉ gợi ý bù thêm khi khách nói có thể linh động. Chọn 0% để giữ đúng ngân sách.'],
+ comboReplace:['','Khi thiếu hàng hoặc vượt ngân sách, đề xuất thay đổi lựa chọn.'],
+ comboAdd:['','Chỉ gợi ý một lần trong lượt tư vấn và dừng khi khách từ chối.'],
  name:['Nhà của Quanh','Không ghi khẩu hiệu hoặc số điện thoại.'],
  scope:['Quần áo công sở và phụ kiện','Không nhập giá, mã hàng hoặc tồn kho.'],
  audience:['Người đi làm thích phong cách tối giản','Không ghi tên hoặc thông tin riêng của khách.'],

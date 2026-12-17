@@ -56,7 +56,7 @@ async function load(c,sender,until,exclude,quote){
   ensure(contact&&c.memory_days,404,'Không có bộ nhớ cho cuộc trò chuyện này.');
   const since=Math.max(now-c.memory_days*day,c.memory_since,contact.memory_since);
   const events=await all(`WITH incoming AS (
-    SELECT id,remote_id,created,text,sales_sku,previous_replies,reply,sent_at,reply_remote_id,automatic,status
+    SELECT id,remote_id,created,text,sales_sku,bundle_quote,previous_replies,reply,sent_at,reply_remote_id,automatic,status
     FROM inbox_messages WHERE channel_id=$1 AND sender_id=$2 AND created>$3 AND created<=$4
       AND id IS DISTINCT FROM $5 AND NOT bot_blocked
     ORDER BY (remote_id=$6) DESC NULLS LAST,created DESC,id DESC LIMIT 500
@@ -65,13 +65,13 @@ async function load(c,sender,until,exclude,quote){
     WHERE channel_id=$1 AND recipient_id=$2 AND created>$3 AND created<=$4 AND $7::boolean
     ORDER BY (remote_id=$6) DESC NULLS LAST,created DESC,remote_id DESC LIMIT 500
   ), events AS (
-    SELECT remote_id AS mid,created,text,'customer' AS role,CASE WHEN status='replied' THEN sales_sku END AS sku FROM incoming
-    UNION ALL SELECT reply_remote_id,sent_at,reply,CASE WHEN automatic=1 THEN 'agent' ELSE 'staff' END,sales_sku
+    SELECT remote_id AS mid,created,text,'customer' AS role,CASE WHEN status='replied' THEN sales_sku END AS sku,NULL::jsonb AS bundle FROM incoming
+    UNION ALL SELECT reply_remote_id,sent_at,reply,CASE WHEN automatic=1 THEN 'agent' ELSE 'staff' END,sales_sku,CASE WHEN automatic=1 THEN bundle_quote END
       FROM incoming WHERE status='replied' AND sent_at<=$4 AND (automatic=1 OR $7)
-    UNION ALL SELECT r->>'mid',(r->>'sentAt')::bigint,r->>'text',CASE WHEN r->>'automatic'='true' THEN 'agent' ELSE 'staff' END,NULL
+    UNION ALL SELECT r->>'mid',(r->>'sentAt')::bigint,r->>'text',CASE WHEN r->>'automatic'='true' THEN 'agent' ELSE 'staff' END,NULL,NULL
       FROM incoming CROSS JOIN LATERAL jsonb_array_elements(previous_replies) r
       WHERE ($7 OR r->>'automatic'='true') AND (r->>'sentAt')::bigint<=$4
-    UNION ALL SELECT remote_id,created,text,'staff',sales_sku FROM outgoing
+    UNION ALL SELECT remote_id,created,text,'staff',sales_sku,NULL FROM outgoing
   ) SELECT * FROM events WHERE created>$3 AND (text<>'' OR sku IS NOT NULL)
     ORDER BY (mid=$6) DESC NULLS LAST,created DESC,mid DESC LIMIT 500`,c.id,sender,since,until,exclude,quote,c.memory_staff);
   const seen=new Set(),rows=[];
@@ -79,7 +79,7 @@ async function load(c,sender,until,exclude,quote){
     if(e.mid&&seen.has(e.mid))continue;
     if(e.mid)seen.add(e.mid);
     const content=mask(e.text);
-    rows.push({mid:e.mid,created:e.created,role:e.role,sales_sku:e.sku,
+    rows.push({bundle:e.bundle,mid:e.mid,created:e.created,role:e.role,sales_sku:e.sku,
       text:e.role==='customer'?content:'',reply:e.role==='customer'?'':content});
   }
   rows.reverse();rows.sort((a,b)=>a.created-b.created);
@@ -111,7 +111,7 @@ export async function recall(c,item){
       WHERE conversation_memories.due IS NULL`,...key(c,item.sender_id),Date.now()+c.memory_days*day,Date.now()+30000,m.revision)
       .catch(error=>console.warn('Memory scheduling',error.code??error.name));
   }
-  return {history:selectHistory(rows,item.text,item.inbound_quote_mid),
+  return {bundle:rows.findLast(r=>r.reply)?.bundle,history:selectHistory(rows,item.text,item.inbound_quote_mid),
     context:quoted?.text||quoted?.reply||recent?.text||'',revision:m.revision,
     memory:{facts,summary:m.summary,note:mask(m.note),quoted:quoted?.text||quoted?.reply||''}};
 }

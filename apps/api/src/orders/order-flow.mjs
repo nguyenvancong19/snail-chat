@@ -123,6 +123,9 @@ async function startMultiOrder(channelId,senderId,items,now){
   const unavailable=cart.filter(({available})=>!available);
   if(unavailable.length)return 'Shop chưa thể đặt các mã '+unavailable.map(({sku})=>sku).join(', ')+
     '. Bạn kiểm tra lại danh sách mẫu muốn mua giúp shop nhé.';
+  if(items.some((l,i)=>l.quotedPrice!=null&&l.quotedPrice!==cart[i].unit_price))
+    return 'Giá vừa thay đổi. Bạn yêu cầu shop báo lại bộ sản phẩm trước khi đặt nhé.';
+  for(const line of cart)delete line.quotedPrice;
   const previous=await get('SELECT * FROM order_drafts WHERE channel_id=$1 AND sender_id=$2 AND expires>$3 FOR UPDATE',
     channelId,senderId,now);
   const code=orderCode();

@@ -56,9 +56,9 @@ async function simulate(c,docs,body){
  })):[];
  const policy=withoutFaqs({...c.message_bot_policy,rules:c.message_bot_policy?.rules??[],unifiedAgent:true},await shopFeatures(c.shop_id));
  const memory=c.memory_days?{facts:c.memory_preferences?factsFrom([...history,{text:mask(text),created:Date.now()}]):{},summary:'',note:''}:undefined;
- const result=await runSalesAgent(c,policy,text,{previewDocuments:docs,history,memory});
+ const result=await runSalesAgent(c,policy,text,{previewDocuments:docs,history,memory,bundle:body.history?.at?.(-1)?.bundle});
  const labels={buy:'Sẽ chuyển sang bước đặt hàng nếu được bật.',photos:'Sẽ đề xuất gửi ảnh.',ignore:'Agent sẽ bỏ qua tin này.',handoff:'Cần nhân viên hỗ trợ.'};
- return {reply:result.reply||result.reason||labels[result.action]||'Cần nhân viên hỗ trợ.',sku:result.sku??'',action:result.action};
+ return {bundle:result.bundle,reply:result.reply||result.reason||labels[result.action]||'Cần nhân viên hỗ trợ.',sku:result.sku??'',action:result.action};
 }
 
 export async function training(c,b){
@@ -69,6 +69,15 @@ export async function training(c,b){
  const rev=current?.revision??'';
  const context=signature(active)+':'+c.page_purpose+':'+(c.industry??'');
  const draft=current?.draft?.purpose===c.page_purpose?current.draft:{purpose:c.page_purpose,form:{name:c.name},docs:[],source:{}};
+ function defaults(draft){
+  if(!sales)return;
+  for(const [key,,values] of schema.find(g=>g.id==='sales').fields){
+   if(!key.startsWith('combo'))continue;
+   draft.form[key]??=values[0];
+   if(draft.source.sales)draft.source.sales[key]??=values[0];
+  }
+ }
+ defaults(draft);
  if(b.action==='load'){
   const count=sales?(await get('SELECT count(*) AS count FROM catalog_products WHERE channel_id=$1',id)).count:0;
   const original=draft.form.industry;
@@ -86,7 +95,7 @@ export async function training(c,b){
  if(b.action==='restore'){
   const row=await get('SELECT snapshot FROM agent_training_versions WHERE channel_id=$1 AND id=$2',id,string(b.version,50));
   ensure(row?.snapshot.purpose===c.page_purpose,409,'Phiên bản không thuộc loại Page hiện tại.');
-  next=row.snapshot;
+  next=row.snapshot;defaults(next);
   const chosen=c.industry||(industryOptions(sales).includes(next.form.industry)?next.form.industry:'');
   if(!next.singleIndustry||chosen!==next.form.industry)next={...next,form:switchIndustry(next.form,chosen,sales),singleIndustry:true};
  }else if(b.action==='generate'){

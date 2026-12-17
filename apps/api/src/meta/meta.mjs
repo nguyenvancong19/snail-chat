@@ -1148,7 +1148,7 @@ export async function replyTick(messaging=false) {
             AND m.reply IS NOT NULL AND m.sent_at BETWEEN GREATEST($3::bigint,t.memory_since) AND $4
           ORDER BY m.sent_at DESC LIMIT 3`,c.id,item.sender_id,Math.max(c.memory_since??0,item.created-600000),item.created)).map(r=>r.reply):[];
       const history=turns.toReversed().filter(r=>r.created>item.created-600000);
-      const prompt={context:batch?.messages.includes(context)?'':context,history:turns,memory,
+      const prompt={bundle:recalled?.bundle,context:batch?.messages.includes(context)?'':context,history:turns,memory,
         batchMessages:batch?.messages,avoidRepeat:c.agent_dedupe!==false};
       const currentMemory=async()=>!recalled||!!await get(`SELECT 1 FROM messenger_contacts t JOIN channels c ON c.id=t.channel_id
         WHERE t.channel_id=$1 AND t.sender_id=$2 AND t.memory_revision=$3 AND c.shop_id=$4 AND c.memory_days=$5
@@ -1165,11 +1165,11 @@ export async function replyTick(messaging=false) {
           result=tracking?{action:'reply',reply:tracking}:
             await runSalesAgent(c,policy,item.text,{...prompt,customerName:c.message_personalize?await messengerName(c,item.sender_id):''});
           if(!await currentMemory())return finish('review','Bộ nhớ vừa thay đổi.');
-          if(!tracking&&result?.action==='reply'&&recentReplies.length){
+          if(!tracking&&!result?.bundle&&result?.action==='reply'&&recentReplies.length){
             result.reply=conciseReply(result.reply,recentReplies,item.text,result.shopAddress);
             if(!result.reply)return finish('review','Nội dung trùng phản hồi gần đây. Shop kiểm tra trước khi gửi.');
           }
-          if(!tracking&&result?.action==='reply'&&!memory?.note){
+          if(!tracking&&!result?.bundle&&result?.action==='reply'&&!memory?.note){
             const known=Object.fromEntries(Object.entries(memory?.facts??{}).filter(([,fact])=>!fact.sku||fact.sku===result.sku));
             result.reply=skipRepeat(result.reply,known);
             if(!result.reply)return finish('review','Agent cần đối chiếu thông tin khách đã cung cấp.');
@@ -1187,7 +1187,7 @@ export async function replyTick(messaging=false) {
           const cleaned=requested.reduce((text,{sku})=>text.replace(new RegExp(sku,'giu'),' '),item.text);
           const quantityInText=requested.every(({quantity})=>
             new RegExp('(?:^|[^0-9])'+quantity+'(?:[^0-9]|$)','u').test(cleaned));
-          if(!quantityInText)return finish('review','Shop kiểm tra số lượng khách muốn đặt.',review);
+          if(!quantityInText&&!result.bundleOrder)return finish('review','Shop kiểm tra số lượng khách muốn đặt.',review);
           const ordered=await transaction(async()=>{
             const contact=await get('SELECT last_inbound,agent_resume_at FROM messenger_contacts WHERE channel_id=$1 AND sender_id=$2 FOR UPDATE',c.id,item.sender_id);
             if(!contact||contact.last_inbound>item.created||item.created<=Date.now()-messageWindow||
@@ -1207,17 +1207,18 @@ export async function replyTick(messaging=false) {
         }else if(result?.action==='reply'||result?.action==='photos'){
           const plan=await shopFeatures(c.shop_id);
           if(!automationAllowed(plan,item.created))return finish('review',automationPauseNote(plan));
-          const changed=await run(`UPDATE inbox_messages m SET bot_category='AI agent',bot_suggestion=$3,sales_sku=$5
+          const changed=await run(`UPDATE inbox_messages m SET bot_category='AI agent',bot_suggestion=$3,sales_sku=$5,bundle_quote=$6::jsonb
             FROM channels c,messenger_contacts contact WHERE m.id=$1 AND m.status='sending' AND m.reply_claim_until=$2
               AND c.id=m.channel_id AND c.message_bot_policy=$4::jsonb AND contact.channel_id=m.channel_id
               AND contact.sender_id=m.sender_id AND contact.last_inbound<=m.created`,
-          id,claimUntil,result.reply,JSON.stringify(policy),result.sku??null);
+          id,claimUntil,result.reply,JSON.stringify(policy),result.sku??null,result.bundle&&c.memory_days?JSON.stringify(result.bundle):null);
           if(!changed.changes||policy.agentMode!=='auto')return finish('review');
           if(result.action==='photos'){
             const product=await get('SELECT detail_images FROM catalog_products WHERE channel_id=$1 AND sku=$2',c.id,result.sku);
             if(product?.detail_images?.length!==3)return finish('review','Sản phẩm chưa đủ ba ảnh chi tiết.');
             item.catalogPhotoBundle={sku:result.sku,images:product.detail_images};
           }
+          item.bundleQuote=result.bundle;
           item.reply=result.reply;
           conversationReply=true;
         }else return finish('review',result?.action==='handoff'?result.reason??'AI agent chuyển shop xử lý.':null);
@@ -1393,6 +1394,13 @@ export async function replyTick(messaging=false) {
               AND c.message_bot_policy=$3::jsonb AND NOT EXISTS(SELECT 1 FROM messenger_page_messages p
                 WHERE p.channel_id=m.channel_id AND p.recipient_id=m.sender_id AND p.created>=m.created)`,
               id,claimUntil,JSON.stringify(c.message_bot_policy))))return null;
+          if(item.bundleQuote){
+            const lines=[...item.bundleQuote.sets.flat(),item.bundleQuote.extra].filter(Boolean);
+            if(lines.length){
+              const latest=await all('SELECT sku,price FROM catalog_products WHERE channel_id=$1 AND in_stock AND sku=ANY($2::text[]) FOR SHARE',c.id,lines.map(l=>l.sku));
+              if(lines.some(l=>!latest.some(p=>p.sku===l.sku&&p.price===l.price)))return null;
+            }
+          }
           return sendReply(c,item,true);
         });
         if(!receipt)return finish('review');

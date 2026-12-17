@@ -62,7 +62,7 @@ export function Training({channel,files,applied,legacy}){
   try{
    const res=await api('bots/agent/training','POST',{action,channel:channel.id,rev:data?.rev,context:data?.context,form,edits,...extra});
    if(action==='zip'){download('SnailChat-huong-dan.zip',Uint8Array.from(atob(res.data),c=>c.charCodeAt(0)));return;}
-   if(action==='test'){chat([...turns.slice(-7),{text,reply:res.reply,sku:res.sku}]);write('');return;}
+   if(action==='test'){chat([...turns.slice(-7),{text,reply:res.reply,sku:res.sku,bundle:res.bundle}]);write('');return;}
    setData(action==='load'?res:{...data,...res,previousIndustry:'',switched:false});setForm(res.draft.form);edit({});chat([]);review(false);
    if(['load','restore'].includes(action)){
     const groups=res.schema??schema;
@@ -120,7 +120,17 @@ export function Training({channel,files,applied,legacy}){
     </div>}
     <div className="tr-row tr-progress"><small>* Cần điền. Với mục còn lại, chọn “Chưa áp dụng” nếu chưa có thông tin. Agent sẽ không dùng mục đó.</small>
       <strong>{group.fields.length-left.length}/{group.fields.length} mục</strong></div>
-    <div className="tr-grid">{group.fields.filter(f=>f[0]!=='industry').map(field=>{
+    {group.id==='sales'&&<details className="tr-bundles" key={form.comboMode==='Tắt'?'off':'on'} open={left.some(x=>x.key.startsWith('combo'))||undefined}>
+     <summary>Tư vấn theo ngân sách · {form.comboMode||'Thiết lập'}{form.comboMode!=='Tắt'&&' · Tối đa '+form.comboLimit+' phương án'}</summary>
+     <p>Giá và tình trạng còn hàng lấy từ Danh mục của kênh. Tổng tiền chưa gồm phí giao hàng. Tạo lại hướng dẫn và áp dụng để lưu thay đổi.</p>
+     <div className="tr-grid">{group.fields.filter(([key])=>key.startsWith('combo')).map(([key,label,values])=>
+      <label key={key} className="tr-field">{label}
+       <select data-field={key} value={form[key]||''} disabled={key!=='comboMode'&&form.comboMode==='Tắt'} onChange={e=>update({[key]:e.target.value})}>
+        {values.map(v=><option key={v}>{v}</option>)}
+       </select><small>{examples[key][1]}</small>
+      </label>)}</div>
+    </details>}
+    <div className="tr-grid">{group.fields.filter(f=>!f[0].startsWith('combo')).filter(f=>f[0]!=='industry').map(field=>{
      const [key,label,hint,required]=field;
      const [example,note]=key==='scope'?[({
       'Mỹ phẩm':'Chăm sóc da và trang điểm','Ăn uống':'Cơm trưa và đồ uống','Điện tử':'Máy tính và phụ kiện','Dịch vụ':'Tư vấn và thiết kế nội thất',

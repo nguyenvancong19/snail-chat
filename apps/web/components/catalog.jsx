@@ -96,7 +96,7 @@ export function CatalogPage({ channel }) {
       label={edit.remove?copy("Xóa"):copy("Lưu")} submit={async(form)=>{
         if(edit.remove)return write('products',{remove:edit.sku});
         return write('products',{items:[{sku:edit.sku??form.get('sku'),name:form.get('name'),
-          price:Number(form.get('price')),in_stock:form.get('stock')==='1',image_url:form.get('image'),description:form.get('description'),
+          price:Number(form.get('price')),in_stock:form.get('stock')==='1',image_url:form.get('image'),description:[form.get('group')?.trim()?'Nhóm: '+form.get('group').trim():'',form.get('related')?.trim()?'Mua kèm: '+form.get('related').trim():'',form.get('description')].filter(Boolean).join('\n'),
           detail_images:[1,2,3].map((i)=>String(form.get('detail-'+i)).trim()).filter(Boolean)}]});
       }}>
       {edit.remove?<p>{edit.name}</p>:<>
@@ -104,7 +104,9 @@ export function CatalogPage({ channel }) {
         <Field label={copy("Tên sản phẩm")}><input name="name" required defaultValue={edit.name} maxLength={140}/></Field>
         <Field label={copy("Giá bán (VNĐ)")}><input name="price" required type="number" min="0" step="1" defaultValue={edit.price}/></Field>
         <Field label={copy("Tồn hàng")}><select name="stock" defaultValue={edit.in_stock===false?'0':'1'}><option value="1">{copy("Còn hàng")}</option><option value="0">{copy("Hết hàng")}</option></select></Field>
-        <Field label={copy("Mô tả chi tiết sản phẩm")}><textarea name="description" rows={3} maxLength={700} defaultValue={edit.description}/></Field>
+        <Field label="Nhóm tư vấn (tùy chọn)"><input name="group" maxLength={50} placeholder="Ví dụ: Quần âu" defaultValue={edit.description?.match(/^Nhóm: ([^\n]+)/iu)?.[1]}/><small>Để trống để Agent nhận diện theo tên. Nhóm được lưu trong dòng đầu mô tả, tính vào giới hạn 700 ký tự.</small></Field>
+        <Field label="Mã mua kèm (tùy chọn)"><input name="related" maxLength={140} placeholder="Ví dụ: TL101, GN101" defaultValue={edit.description?.match(/^Mua kèm: (.+)$/imu)?.[1]}/><small>Phân cách bằng dấu phẩy. Chỉ gợi ý mã còn hàng trong ngân sách. Dòng này cũng tính vào giới hạn mô tả.</small></Field>
+        <Field label={copy("Mô tả chi tiết sản phẩm")}><textarea name="description" rows={3} maxLength={700} defaultValue={edit.description?.replace(/^Nhóm: [^\n]+\n?/iu,'').replace(/^Mua kèm: [^\n]+\n?/imu,'')}/></Field>
         {[1,2,3].map((i)=><Field key={i} label={copy("Ảnh chi tiết ")+i}><input name={'detail-'+i}
           defaultValue={edit.detail_images?.[i-1]} maxLength={32767} placeholder={copy("URL HTTPS hoặc data:image")}/></Field>)}
         <Field label={copy("URL ảnh công khai")}><input name="image" required type="url" defaultValue={edit.image_url}/></Field>

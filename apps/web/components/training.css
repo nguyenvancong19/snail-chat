@@ -40,3 +40,9 @@
 .sc-train{container-type:inline-size}
 @container(max-width:1030px){.sc-train .tr-steps{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @container(max-width:660px){.sc-train .tr-grid{grid-template-columns:1fr}.sc-train .tr-steps{grid-template-columns:repeat(2,minmax(0,1fr))}.sc-train .tr-actions>button{flex:1 1 auto}.sc-train .tr-field>:is(input,select){font-size:16px}}
+
+.tr-bundles{margin:16px 0;padding:14px 16px;border:1px solid var(--line);border-radius:12px}
+.tr-bundles summary{cursor:pointer;font-weight:600;line-height:1.6;padding:6px 0}
+.tr-bundles p{font-size:13px;line-height:1.6;margin:8px 0 16px}
+.tr-bundles select{min-height:42px;width:100%}
+.tr-bundles summary:focus-visible{outline:2px solid currentColor;outline-offset:4px}

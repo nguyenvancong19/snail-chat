@@ -18,6 +18,11 @@ export const groups=[
  ['limits','Việc Agent không được làm','Ví dụ không hứa thời gian phản hồi cụ thể']
  ],['Xác định mục đích câu hỏi trước khi tư vấn.','Ưu tiên trả lời trực tiếp trước khi hỏi thêm.','Nếu có nhiều yêu cầu, xử lý từng vấn đề theo thứ tự khách nêu.','Chuyển nhân viên khi khách yêu cầu hoặc khi thiếu căn cứ.']],
  ['sales','Tư vấn và bán hàng','tu-van-ban-hang',[
+ ['comboMode','Chiến lược combo',['Cân bằng','Nhẹ nhàng','Chủ động','Tắt'],true],
+ ['comboLimit','Số phương án',['2','1','3'],true],
+ ['comboExtra','Mức bù tối đa',['10%','5%','0%'],true],
+ ['comboReplace','Tìm mẫu thay thế',['Có','Không'],true],
+ ['comboAdd','Gợi ý mua kèm',['Có','Không'],true],
  ['needs','Thông tin cần hỏi trước khi tư vấn','Ví dụ nhu cầu, kích thước, ngân sách'],
  ['match','Cách chọn sản phẩm','Tiêu chí so sánh và trường hợp không phù hợp'],
  ['variant','Phân loại cần kiểm tra','Màu, size, dung tích hoặc mã biến thể'],
