@@ -11,8 +11,16 @@ import {
 } from './meta.mjs';
 
 const platformOf = (id: string) => ensure(['fb', 'ig'].includes(id) && id, 404, 'Nền tảng không hợp lệ.');
-const connectionError = (error: unknown) => error instanceof AppError || error instanceof MetaError
-  ? error.message : 'Meta không thể hoàn tất kết nối. Vui lòng thử lại.';
+function connectionMessage(message: string) {
+  if(/webhook|quyền truy cập/i.test(message))return 'Chưa thể liên kết kênh. Hãy kiểm tra quyền quản lý và cấp lại quyền.';
+  if(/https|meta app|cấu hình meta|callback|redirect|token|api|http |tham số/i.test(message))
+    return 'Chưa thể liên kết kênh. Vui lòng liên hệ quản trị viên.';
+  return message;
+}
+function connectionError(error: unknown) {
+  return error instanceof AppError || error instanceof MetaError
+    ? connectionMessage(error.message) : 'Chưa thể liên kết kênh. Vui lòng thử lại sau.';
+}
 
 @Controller('api/meta')
 export class MetaController {
@@ -63,7 +71,10 @@ export class MetaController {
     const selected = body.pages ?? [body.page];
     ensure(Array.isArray(selected) && selected.length > 0 && selected.length <= 5, 400, 'Chọn từ 1 đến 5 Facebook Page mỗi lần.');
     const ids = [...new Set<string>(selected.map((value: unknown) => string(value, 50, { required: true })))];
-    return json(res, 200, await choosePages(req.actor, string(body.flow, 50), ids));
+    const result=await choosePages(req.actor, string(body.flow, 50), ids);
+    return json(res, 200, {...result,failed:result.failed.map(item=>({
+      ...item,message:connectionMessage(item.message),
+    }))});
   }
 
   @RoutePolicy('signed')

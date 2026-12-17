@@ -98,7 +98,8 @@ export async function bootstrap(user,selectedShop,pagedAccounts=false) {
   const orderPages=owner&&orders?[...grants.keys()]:[];
   data.channels=(await all(`SELECT c.*, EXISTS(SELECT 1 FROM shop_orders o WHERE o.channel_id=c.id) AS has_orders
     FROM channels c WHERE c.id=ANY($1::text[]) ORDER BY c.name,c.platform`,[...grants.keys()])).map((c)=>({
-    ...(owner?{health:c.meta_health,checkedAt:c.meta_checked_at,lastMessage:c.inbound_message_at,lastComment:c.inbound_comment_at}:{}),
+    ...(owner?{needsAuthorization:['permission','webhook'].includes(c.meta_health?.status),
+      authorizationSince:c.meta_health?.since??null}:{}),
     id:c.id,name:c.name,handle:c.handle,platform:c.platform,createdAt:c.created_at,topic:c.topic,purpose:c.page_purpose,permissions:orders&&c.platform==='fb'&&(c.page_purpose==='sales'||c.has_orders)?grants.get(c.id):grants.get(c.id).filter((permission)=>!permission.startsWith('order:')),
     botMode:ai?(c.bot_mode==='auto'&&!c.comment_policy?'review':c.bot_mode):'off',policy:knowledgePolicy(c.comment_policy),
     ordersEnabled:orders&&c.platform==='fb'&&c.page_purpose==='sales'&&c.orders_enabled,aiToolsEnabled:ai,messageBotMode:ai?c.message_bot_mode:'off',

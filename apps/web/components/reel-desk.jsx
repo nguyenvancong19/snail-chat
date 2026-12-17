@@ -65,7 +65,9 @@ export default function SnailChat({ adminArea=false, loginArea=false }) {
     desktop.addEventListener('change',clear);
     return ()=>desktop.removeEventListener('change',clear);
   },[]);
+  const sidebarToggleRef=useRef(null);
   function toggleSidebar() {
+    window.requestAnimationFrame(()=>sidebarToggleRef.current?.focus({preventScroll:true}));
     const compact=!sidebarCompact;
     setNavHint(null);
     setSidebarPreference({key:sidebarKey,compact});
@@ -177,7 +179,7 @@ export default function SnailChat({ adminArea=false, loginArea=false }) {
             const grant=await api('meta/choices?flow='+encodeURIComponent(flow));
             if(live)setDialog({type:'pages',value:{...grant,flow}});
           } catch(error){if(live)setPendingAlert({id:'meta-connection',title:'Chưa thể kết nối kênh',message:error.message});}
-        } else if(status==='ok')setNotice('Đã lưu kênh. Xem kết quả kiểm tra trong Quản lý kênh.');
+        } else if(status==='ok')setNotice('Đã liên kết Instagram.');
         else setPendingAlert({id:'meta-connection',title:'Chưa thể kết nối kênh',message:status});
       } catch(error){if(live)setProblem(error.message);}
     }
@@ -343,11 +345,10 @@ export default function SnailChat({ adminArea=false, loginArea=false }) {
   useEffect(()=>{
     if(workspace?.memberRole!=='OWNER'||switching||changingAccount)return;
     for(const c of workspace.channels){
-      const status=c.connected?c.health?.status:'invalid';
-      if(!['invalid','permission','webhook'].includes(status))continue;
-      notify({id:'meta-health:'+c.id+':'+status+':'+(c.health?.since??0),
-        title:c.name+' · '+(status==='invalid'?'Cần kết nối lại':'Cần kiểm tra quyền'),
-        message:c.health?.issues?.[0]||'Mở Quản lý kênh để cấp lại quyền.',
+      if(c.connected&&!c.needsAuthorization)continue;
+      notify({id:'channel-link:'+c.id+':'+(c.authorizationSince??0),
+        title:c.name+' · '+(c.connected?'Cần cấp lại quyền':'Cần liên kết lại'),
+        message:'Mở Quản lý kênh để tiếp tục.',
         action:{agentTarget:'channels'}},{repeat:false});
     }
   },[workspace,notify,switching,changingAccount]);
@@ -399,7 +400,7 @@ export default function SnailChat({ adminArea=false, loginArea=false }) {
     const result=await api('meta/choices','POST',{flow,pages});
     if(result.connected.length) {
       await refresh();
-      setNotice('Đã kết nối '+result.connected.length+' Facebook Page. Kiểm tra webhook trước khi sử dụng.');
+      setNotice('Đã kết nối '+result.connected.length+' Facebook Page.');
     }
     return result;
   }
@@ -432,7 +433,7 @@ export default function SnailChat({ adminArea=false, loginArea=false }) {
     const common={close,save};
     switch(type) {
       case 'meta-config':return <Dialog key={type} title={copy("Thiết lập kết nối ")+(value==='fb'?'Facebook':'Instagram')} close={close}>
-        <p className="notice">{copy("Máy chủ cần cấu hình Meta App và URL HTTPS. Xem hướng dẫn trong README của dự án.")}</p>
+        <p className="notice">{copy("Kênh này chưa sẵn sàng. Vui lòng liên hệ quản trị viên.")}</p>
       </Dialog>;
       case 'pages':return <PageChoicesForm key={value.flow} grant={value} close={close} connect={choosePages}/>;
       case 'channel':return <ChannelForm key={value.id} channel={value} {...common} connect={connect}/>;
@@ -535,15 +536,16 @@ export default function SnailChat({ adminArea=false, loginArea=false }) {
     if(item.action.shopId&&item.action.shopId!==workspace.activeShopId)void switchShop(item.action.shopId,item.action.view);
     else go(item.action.view);
   }
+  const sidebarToggle=<button type="button" ref={sidebarToggleRef} className="iconbtn sidebar-toggle" aria-controls="workspace-navigation" aria-expanded={!sidebarCompact}
+          aria-label={t(sidebarCompact?'expandSidebar':'collapseSidebar')} title={t(sidebarCompact?'expandSidebar':'collapseSidebar')}
+          onClick={toggleSidebar}><Icon name="sidebar"/></button>;
   return <DisplayLocale.Provider value={locale}><DisplayCatalog.Provider value={displayCatalog}><div className="account-theme" data-theme={theme.mode} style={theme.style}><div className="layout" data-sidebar-compact={sidebarCompact}>
     {mobile&&<button type="button" className="sidebar-scrim" aria-label={t('closeMenu')} onClick={closeMobileSidebar}/>}
     <aside className={'sidebar '+(mobile?'open':'')} id="workspace-sidebar" onKeyDown={event=>{
       if(event.key==='Escape'){setNavHint(null);if(mobile)closeMobileSidebar();}
     }}>
       <div className="sidebar-head"><Brand/>
-        <button type="button" className="iconbtn sidebar-toggle" aria-controls="workspace-navigation" aria-expanded={!sidebarCompact}
-          aria-label={t(sidebarCompact?'expandSidebar':'collapseSidebar')} title={t(sidebarCompact?'expandSidebar':'collapseSidebar')}
-          onClick={toggleSidebar}><Icon name="sidebar"/></button>
+        {!sidebarCompact&&sidebarToggle}
         <button type="button" className="iconbtn sidebar-mobile-close" ref={mobileCloseButton} aria-label={t('closeMenu')}
           onClick={closeMobileSidebar}><Icon name="x"/></button>
       </div>
@@ -578,7 +580,7 @@ export default function SnailChat({ adminArea=false, loginArea=false }) {
         })}</div>)}
       </nav>
       {sidebarCompact&&navHint&&<span className="sidebar-nav-hint" style={{left:navHint.left,top:navHint.top}} aria-hidden="true">{navHint.text}</span>}
-      <div className="sidebottom"><AccountMenu user={workspace.user} shopLabel={shopLabel} go={go} open={open} logout={logout}/></div>
+      <div className="sidebottom">{sidebarCompact&&sidebarToggle}<AccountMenu user={workspace.user} shopLabel={shopLabel} go={go} open={open} logout={logout}/></div>
     </aside>
     <div className="main"><header className="topbar"><div className="crumb">
       <button className="iconbtn mobile-menu" type="button" ref={mobileMenuButton} aria-controls="workspace-sidebar" aria-expanded={mobile}
