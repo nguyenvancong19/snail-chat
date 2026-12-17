@@ -127,7 +127,8 @@ export function BuyerVerification({ channel, refreshOrders }) {
     {result&&!result.items.length&&<p className="dim">{copy("Chưa có yêu cầu xác minh phù hợp.")}</p>}
     {result?.items.map((item)=><div className="bot-rule-summary" key={item.code}>
       <div><strong>{item.customer} · {item.phone}</strong>
-        <small className="dim">{orderLinesText(item)} · {formatDate(item.confirmed_at,intl)}</small></div>
+        <small className="dim">{orderLinesText(item)} · {formatDate(item.confirmed_at,intl)}</small>
+        {item.stock_held&&<small className="dim">Đang giữ hàng · {item.code}</small>}</div>
       {item.status==='verified'
         ?<small className="dim">{item.message_status==='uncertain'?copy("Đã xác minh · Cần đối chiếu tin nhắn trên Meta"):
           ['review','expired'].includes(item.message_status)?copy("Đã xác minh · Chờ tin nhắn mới để gửi lại"):
@@ -159,7 +160,8 @@ export function BuyerVerification({ channel, refreshOrders }) {
       <p><strong>{review.item.customer}</strong> · {review.item.phone}<br/>{review.item.address}</p>
       <p>PSID {review.item.sender_id} {copy("· Mã")} {review.item.code}</p>
       <p>{orderLinesText(review.item)} · {(orderGoodsTotal(review.item)).toLocaleString('vi-VN')}{copy("đ")}</p>
-      {review.action==='approve'&&review.item.items?.some((line)=>line.size&&!line.variant_reviewed)&&
+      {review.action==='reject'&&review.item.stock_held&&<p>Từ chối sẽ trả số lượng đang giữ về đúng size trong kho.</p>}
+      {review.action==='approve'&&review.item.items?.some((line)=>line.size&&!line.stock_checked&&!line.variant_reviewed)&&
         <label className="check"><input type="checkbox" name="sizeVerified" required/> {copy("Tôi đã kiểm tra đủ hàng theo size khách chọn")}</label>}
       {review.action==='approve'&&<label className="check"><input type="checkbox" name="verified" required/> {copy("Tôi đã xác minh khách hàng và thông tin nhận hàng")}</label>}
     </Dialog>}

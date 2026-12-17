@@ -29,6 +29,7 @@ export function CreateOrder({channel,ghn,close,complete}){
   }}>
     <div className="form-grid">
       <Field label={copy("Mã sản phẩm trong danh mục")}><input name="sku" required maxLength={50}/></Field>
+      <Field label="Size trong danh mục"><input name="size" maxLength={16} placeholder="Ví dụ L, 30 hoặc 42"/></Field>
       <Field label={copy("Số lượng")}><input name="quantity" type="number" min={1} max={99} defaultValue={1} required/></Field>
     </div>
     <RecipientFields/>

@@ -129,7 +129,7 @@ export async function runSalesAgent(channel,policy,text,{context='',history=[],m
   if(comment&&declinesMessage(normalized))return {action:'ignore'};
   const config=await activeAiConfig();
   const query=[text,context,...history.toReversed().flatMap(({text,reply,sales_sku})=>[text,reply,sales_sku])].filter(Boolean).join(' ').slice(0,6000);
-  const products=salesPage?await all(`SELECT sku,name,price,in_stock,description,jsonb_array_length(detail_images) AS detail_count FROM catalog_products
+  const products=salesPage?await all(`SELECT sku,name,price,in_stock,size_stock,description,jsonb_array_length(detail_images) AS detail_count FROM catalog_products
     WHERE channel_id=$1 ORDER BY (strpos(lower($2),lower(sku))>0) DESC,
     (strpos(lower($2),lower(name))>0) DESC,sku`,channel.id,query):[];
   const productContext=type==='comment'?await commentCatalogContext(products,text,context,resolvePhoto):null;
@@ -196,7 +196,7 @@ export async function runSalesAgent(channel,policy,text,{context='',history=[],m
   const ranked=products.map(product=>({product,score:relevance(product.name+' '+product.description,terms)}))
     .sort((a,b)=>Number(prioritySkus.has(b.product.sku))-Number(prioritySkus.has(a.product.sku))||b.score-a.score);
   const catalog=ranked.filter(({product},index)=>index<24||prioritySkus.has(product.sku))
-    .map(({product:{sku,name,in_stock,description,detail_count}},index)=>({sku,name,in_stock,detail_count,
+    .map(({product:{sku,name,in_stock,size_stock,description,detail_count}},index)=>({sku,name,in_stock,size_stock,detail_count,
       description:relevantExcerpt(description??'',terms,prioritySkus.has(sku)||index<4?1200:100)}));
   const input=JSON.stringify({
     handbook:relevantExcerpt(cleanGuide(handbook),terms,2200),

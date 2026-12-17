@@ -1,3 +1,4 @@
+import {checkLine,sizeKey} from '../catalog/inventory.mjs';
 import { displayWorkActor, recordWorkEvent, workActor } from '../shops/work-activity.mjs';
 import { pageNumber, pageSize, readPage } from '../db/pagination.mjs';
 import { ownerOnly } from '../shops/tenant.mjs';
@@ -96,17 +97,20 @@ export class OrdersController {
       await get('SELECT id FROM channels WHERE id=$1 FOR UPDATE',channel.id);
       const existing=await get('SELECT * FROM shop_orders WHERE channel_id=$1 AND code=$2',channel.id,code);
       if(existing){
-        ensure(existing.sender_id===''&&existing.sku===sku&&existing.quantity===quantity&&
+        ensure(existing.sender_id===''&&existing.sku===sku&&(!body.size||sizeKey(existing.items?.[0]?.size)===sizeKey(body.size))&&existing.quantity===quantity&&
           (!existing.created_actor||existing.created_actor.id===req.actor.id)&&existing.customer===details.customer&&existing.phone===details.phone&&existing.address===details.address,409,'Mã yêu cầu đã được sử dụng.');
         return;
       }
-      const product=await get('SELECT sku,name,price,in_stock FROM catalog_products WHERE channel_id=$1 AND sku=$2 FOR SHARE',channel.id,sku);
+      const product=await get('SELECT sku,name,price,in_stock,size_stock FROM catalog_products WHERE channel_id=$1 AND sku=$2 FOR UPDATE',channel.id,sku);
       ensure(product?.in_stock,400,'Mã sản phẩm chưa có trong danh mục hoặc đã hết hàng.');
+      const line=checkLine(product,{sku,quantity,name:product.name,size:string(body.size,16),unit_price:product.price});
+      ensure(line.available,409,line.stockIssue||'Không đủ tồn kho.');
+      const items=product.size_stock||line.size?[line]:null;
       if(body.sendToGhn===true)ensure(await get(`SELECT 1 FROM shop_carriers WHERE channel_id=$1
         AND carrier='ghn' AND auto_config IS NOT NULL FOR SHARE`,channel.id),409,'Bật và lưu cấu hình tự tạo vận đơn GHN trước.');
       const actor=await workActor(channel.shop_id,req.actor.id);
       const now=Date.now();
-      ensure(await createShopOrder(channel.id,'',{code,quantity,...details},product,now,false,body.sendToGhn===true,actor),
+      ensure(await createShopOrder(channel.id,'',{code,quantity,items,...details},product,now,false,body.sendToGhn===true,actor),
         409,'Page không còn đủ điều kiện tạo đơn.');
       await recordWorkEvent(channel,{id:'order:'+channel.id+':'+code,kind:'order',subject:code,at:now,actor});
     });
@@ -187,7 +191,8 @@ export class OrdersController {
     const before=position?/^(\d{1,15}):([A-F0-9]{16})$/.exec(position):null;
     ensure(!position||before,400,'Vị trí phân trang không hợp lệ.');
     const phone=canonicalPhone(search);
-    const rows=await all(`SELECT v.code,v.sender_id,v.sku,v.quantity,v.unit_price,v.items,v.customer,v.phone,v.address,v.confirmed_at,v.status,m.status AS message_status
+    const rows=await all(`SELECT v.code,v.sender_id,v.sku,v.quantity,v.unit_price,v.items,v.customer,v.phone,v.address,v.confirmed_at,v.status,m.status AS message_status,
+      EXISTS(SELECT 1 FROM inventory_allocations a WHERE a.channel_id=v.channel_id AND a.code=v.code AND a.phase='held') AS stock_held
       FROM order_verifications v LEFT JOIN inbox_messages m ON m.id=v.notice_message_id
       WHERE v.channel_id=$1 AND v.status IN ('pending','verified')
         AND ($2='' OR v.sender_id=$2 OR v.phone=$3)
@@ -235,9 +240,9 @@ export class OrdersController {
         return;
       }
       const cart=orderItems(pending);
-      ensure(!cart.some((line)=>line.size&&!line.variant_reviewed)||body.sizeVerified===true,400,
+      ensure(!cart.some((line)=>line.size&&!line.stock_checked&&!line.variant_reviewed)||body.sizeVerified===true,400,
         'Kiểm tra tồn kho của size đã chọn trước khi duyệt đơn.');
-      const currentItems=await currentOrderItems(channel.id,cart);
+      const currentItems=await currentOrderItems(channel.id,cart,code);
       ensure(currentItems.every((line,index)=>line.available&&line.unit_price===cart[index].unit_price),409,
         'Sản phẩm đã đổi giá hoặc hết hàng. Hãy từ chối yêu cầu này và đề nghị khách đặt lại.');
       const config=ensure(await get(`SELECT order_templates,order_cases,message_bot_policy FROM channels

@@ -1,3 +1,5 @@
+import {stockSchema} from './migrations/025-size-stock.mjs';
+import {parseInventory} from '../catalog/inventory.mjs';
 import { contactProfilesSchema } from './migrations/024-contact-profiles.mjs';
 import { chatMemorySchema } from './migrations/023-chat-memory.mjs';
 import { shopWorkActivitySchema } from './migrations/021-shop-work-activity.mjs';
@@ -164,6 +166,20 @@ export async function initializeDatabase() {
     if(!await get("SELECT id FROM schema_migrations WHERE id='024-contact-profiles'")){
       await run(contactProfilesSchema);
       await run("INSERT INTO schema_migrations(id) VALUES('024-contact-profiles')");
+    }
+    if(!await get("SELECT id FROM schema_migrations WHERE id='025-size-stock'")){
+      await run(stockSchema);
+      for(const p of await all("SELECT channel_id,sku,description FROM catalog_products WHERE description ILIKE '%Tồn theo size:%' FOR UPDATE")){
+        let parsed;
+        try{parsed=parseInventory(p.description);}catch{
+          await run('UPDATE catalog_products SET in_stock=false WHERE channel_id=$1 AND sku=$2',p.channel_id,p.sku);
+          continue;
+        }
+        if(!parsed.counts)continue;
+        await run('INSERT INTO inventory_balances(channel_id,sku,counts) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',p.channel_id,p.sku,JSON.stringify(parsed.counts));
+        await run('UPDATE catalog_products SET description=$3 WHERE channel_id=$1 AND sku=$2',p.channel_id,p.sku,parsed.description);
+      }
+      await run("INSERT INTO schema_migrations(id) VALUES('025-size-stock')");
     }
   });
 }

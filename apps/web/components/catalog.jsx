@@ -25,6 +25,11 @@ export function CatalogPage({ channel }) {
     });
     return ()=>controller.abort();
   },[path]);
+  async function refreshStock(){
+    setBusy(true);setError('');
+    try{const fresh=await api(path);setData(current=>({...current,products:fresh.products,files:fresh.files}));}
+    catch(e){setError(e.message);}finally{setBusy(false);}
+  }
   async function write(pathname,payload) {
     await api('catalog/'+pathname,'POST',{...payload,channel:channel.id});
     setData(await api(path));
@@ -83,9 +88,14 @@ export function CatalogPage({ channel }) {
         <a className="button" download="danh-muc-san-pham.csv"
           href={'data:text/csv;charset=utf-8,'+encodeURIComponent('\uFEFF'+catalogColumns.join(',')+'\r\n')}>{copy("Tải CSV mẫu")}</a><p className="dim">{copy("Tồn hàng nhập 1 hoặc 0. Giá nhập số nguyên VNĐ.")}</p>
         <Button onClick={()=>setEdit({})} disabled={busy}>{copy("Thêm sản phẩm")}</Button>
+        <Button disabled={busy} onClick={refreshStock}>Cập nhật tồn kho</Button>
+        <p className="dim">Số lượng khả dụng đã trừ đơn đã chốt và đơn đang giữ hàng chờ duyệt. Nhập lại cùng mã sẽ giữ số dư hiện tại.</p>
         {products.items.map((product)=><div className="bot-rule-summary" key={product.sku}>
           <div><strong>{product.sku} · {product.name}</strong>
-            <small className="dim">{money.format(product.price)} · {product.in_stock?copy("Còn hàng"):copy("Hết hàng")}</small></div>
+            <small className="dim">{money.format(product.price)} · {product.in_stock?copy("Còn hàng"):copy("Hết hàng")}</small>
+            {product.size_stock&&<div style={{display:'flex',flexWrap:'wrap',gap:6,marginTop:6}}>
+             {Object.entries(product.size_stock).map(([size,n])=><small key={size} style={{padding:'4px 8px',border:'1px solid var(--line)',borderRadius:8,fontWeight:n<=1?700:500}}>{size} · {n?'Còn '+n:'Hết hàng'}</small>)}
+            </div>}</div>
           <div className="faq-actions"><Button onClick={()=>setEdit(product)}>{copy("Sửa")}</Button>
             <Button variant="danger" onClick={()=>setEdit({...product,remove:true})}>{copy("Xóa")}</Button></div>
         </div>)}
@@ -95,7 +105,7 @@ export function CatalogPage({ channel }) {
     {edit&&<Dialog title={edit.remove?copy("Xóa sản phẩm"):copy("Sản phẩm")} close={()=>setEdit(null)}
       label={edit.remove?copy("Xóa"):copy("Lưu")} submit={async(form)=>{
         if(edit.remove)return write('products',{remove:edit.sku});
-        return write('products',{items:[{sku:edit.sku??form.get('sku'),name:form.get('name'),
+        return write('products',{items:[{sku:edit.sku??form.get('sku'),name:form.get('name'),stock_revision:edit.stock_revision,inventory:form.get('inventory'),
           price:Number(form.get('price')),in_stock:form.get('stock')==='1',image_url:form.get('image'),description:[form.get('group')?.trim()?'Nhóm: '+form.get('group').trim():'',form.get('related')?.trim()?'Mua kèm: '+form.get('related').trim():'',form.get('description')].filter(Boolean).join('\n'),
           detail_images:[1,2,3].map((i)=>String(form.get('detail-'+i)).trim()).filter(Boolean)}]});
       }}>
@@ -103,7 +113,9 @@ export function CatalogPage({ channel }) {
         <Field label={copy("Mã sản phẩm")}><input name="sku" required defaultValue={edit.sku} readOnly={!!edit.sku} maxLength={50}/></Field>
         <Field label={copy("Tên sản phẩm")}><input name="name" required defaultValue={edit.name} maxLength={140}/></Field>
         <Field label={copy("Giá bán (VNĐ)")}><input name="price" required type="number" min="0" step="1" defaultValue={edit.price}/></Field>
-        <Field label={copy("Tồn hàng")}><select name="stock" defaultValue={edit.in_stock===false?'0':'1'}><option value="1">{copy("Còn hàng")}</option><option value="0">{copy("Hết hàng")}</option></select></Field>
+        <Field label="Tồn khả dụng theo size"><input name="inventory" maxLength={600} required={!!edit.size_stock} placeholder="M = 5; L = 3; XL = 0" defaultValue={Object.entries(edit.size_stock??{}).map(([k,v])=>k+' = '+v).join('; ')}/>
+          <small>Điền số lượng còn bán được. Hàng một cỡ dùng Freesize = 10. Đặt 0 cho size đã hết. Trạng thái sẽ tự cập nhật.</small></Field>
+        {!edit.size_stock&&<Field label={copy("Tồn hàng")}><select name="stock" defaultValue={edit.in_stock===false?'0':'1'}><option value="1">{copy("Còn hàng")}</option><option value="0">{copy("Hết hàng")}</option></select></Field>}
         <Field label="Nhóm tư vấn (tùy chọn)"><input name="group" maxLength={50} placeholder="Ví dụ: Quần âu" defaultValue={edit.description?.match(/^Nhóm: ([^\n]+)/iu)?.[1]}/><small>Để trống để Agent nhận diện theo tên. Nhóm được lưu trong dòng đầu mô tả, tính vào giới hạn 700 ký tự.</small></Field>
         <Field label="Mã mua kèm (tùy chọn)"><input name="related" maxLength={140} placeholder="Ví dụ: TL101, GN101" defaultValue={edit.description?.match(/^Mua kèm: (.+)$/imu)?.[1]}/><small>Phân cách bằng dấu phẩy. Chỉ gợi ý mã còn hàng trong ngân sách. Dòng này cũng tính vào giới hạn mô tả.</small></Field>
         <Field label={copy("Mô tả chi tiết sản phẩm")}><textarea name="description" rows={3} maxLength={700} defaultValue={edit.description?.replace(/^Nhóm: [^\n]+\n?/iu,'').replace(/^Mua kèm: [^\n]+\n?/imu,'')}/></Field>

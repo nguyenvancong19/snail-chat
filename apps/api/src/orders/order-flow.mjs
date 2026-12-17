@@ -1,3 +1,4 @@
+import {checkLine,stockText} from '../catalog/inventory.mjs';
 import { randomBytes } from 'node:crypto';
 import { all, get, run } from '../db/store.mjs';
 
@@ -9,10 +10,12 @@ const orderCode=()=>randomBytes(8).toString('hex').toUpperCase();
 export function orderCommand(text) {
   const value=text.trim();
   const command=value.normalize('NFC');
+  const sized=/^(?:mua|đặt hàng|dat hang)\s+([a-z0-9_-]{1,50})\s+(?:size|sz)\s+([a-z0-9.–-]{1,16})(?:\s+x\s*(\d{1,2}))?$/iu.exec(command);
+  if(sized)return {kind:'buy',items:[{sku:sized[1].toUpperCase(),size:sized[2],quantity:Number(sized[3]??1)}]};
   const multi=/^(?:mua|đặt hàng|dat hang)\s+([\s\S]*,[\s\S]*)$/iu.exec(command);
   if(multi){
-    const entries=multi[1].split(',').map((part)=>/^([a-z0-9_-]{1,50})\s+x\s*(\d{1,3})$/iu.exec(part.trim()));
-    if(entries.every(Boolean))return {kind:'buy',items:entries.map((entry)=>({sku:entry[1].toUpperCase(),quantity:Number(entry[2])}))};
+    const entries=multi[1].split(',').map((part)=>/^([a-z0-9_-]{1,50})(?:\s+(?:size|sz)\s+([a-z0-9.–-]{1,16}))?\s+x\s*(\d{1,3})$/iu.exec(part.trim()));
+    if(entries.every(Boolean))return {kind:'buy',items:entries.map((entry)=>({sku:entry[1].toUpperCase(),...(entry[2]?{size:entry[2]}:{}),quantity:Number(entry[3])}))};
   }
   const buy=/^(?:mua|đặt hàng|dat hang)\s+([a-z0-9_-]{1,50})(?:\s+(?:x\s*)?(\d{1,3}))?$/iu.exec(command);
   if(buy)return {kind:'buy',sku:buy[1].toUpperCase(),quantity:Number(buy[2]??1)};
@@ -90,12 +93,19 @@ export const orderTotal=(order)=>orderItems(order).reduce((sum,line)=>sum+line.u
 const lineTitle=(line)=>line.quantity+' × '+line.name+' ('+line.sku+')'+(line.color?' · màu '+line.color:'')+(line.size?' · size '+line.size:'');
 const lineSummary=(items)=>items.map(lineTitle).join('\n');
 
-export async function currentOrderItems(channelId,items){
-  const products=await all(`SELECT sku,name,price,in_stock FROM catalog_products
-    WHERE channel_id=$1 AND sku=ANY($2::text[]) ORDER BY sku FOR SHARE`,channelId,items.map(({sku})=>sku));
+export async function currentOrderItems(channelId,items,heldCode=null){
+  // Acquire every product in the same order, in the caller's transaction.
+  await get('SELECT id FROM channels WHERE id=$1 FOR SHARE',channelId);
+  const products=await all(`SELECT sku,name,price,in_stock,size_stock FROM catalog_products
+    WHERE channel_id=$1 AND sku=ANY($2::text[]) ORDER BY sku FOR UPDATE`,channelId,items.map(({sku})=>sku));
+  const held=heldCode?await all("SELECT sku,size,quantity FROM inventory_allocations WHERE channel_id=$1 AND code=$2 AND phase='held'",channelId,heldCode):[];
   return items.map((line)=>{
     const product=products.find(({sku})=>sku===line.sku);
-    return {...line,name:product?.name??line.name??line.sku,unit_price:product?.price??0,available:product?.in_stock===true};
+    const checked=checkLine(product,{...line,name:product?.name??line.name??line.sku,unit_price:product?.price??0});
+    if(product&&held.some(h=>h.sku===line.sku&&h.quantity===line.quantity&&h.size===checked.size)){
+      checked.available=true;delete checked.stockIssue;
+    }
+    return checked;
   });
 }
 
@@ -121,6 +131,7 @@ async function startMultiOrder(channelId,senderId,items,now){
   }
   const cart=await currentOrderItems(channelId,items);
   const unavailable=cart.filter(({available})=>!available);
+  if(unavailable[0]?.stockIssue)return unavailable[0].stockIssue+' Bạn gửi lại mã, size và số lượng nhé.';
   if(unavailable.length)return 'Shop chưa thể đặt các mã '+unavailable.map(({sku})=>sku).join(', ')+
     '. Bạn kiểm tra lại danh sách mẫu muốn mua giúp shop nhé.';
   if(items.some((l,i)=>l.quotedPrice!=null&&l.quotedPrice!==cart[i].unit_price))
@@ -229,8 +240,10 @@ export async function orderReply(channelId,senderId,text,templates,cases=[],comm
   }
   if(command.kind==='buy'&&command.items)return startMultiOrder(channelId,senderId,command.items,now);
   if(command.kind==='buy'||command.kind==='quote'){
-    const product=await get('SELECT sku,name,price,in_stock FROM catalog_products WHERE channel_id=$1 AND sku=$2',channelId,command.sku);
+    const product=await get('SELECT sku,name,price,in_stock,size_stock FROM catalog_products WHERE channel_id=$1 AND sku=$2',channelId,command.sku);
     if(!product)return reply('unknownProduct',{});
+    if(product.size_stock&&command.kind==='buy')return startMultiOrder(channelId,senderId,[{sku:product.sku,quantity:command.quantity,size:command.size}],now);
+    if(product.size_stock&&command.kind==='quote')return product.name+' · '+money(product.price)+' · '+stockText(product);
     if(command.kind==='quote')return reply('quote',productValues(product));
     if(!product.in_stock)return reply('unavailable',productValues(product));
     if(command.quantity<1||command.quantity>99)return reply('quantity',{});
@@ -263,7 +276,8 @@ export async function orderReply(channelId,senderId,text,templates,cases=[],comm
   }
 
   if(command.kind==='confirm'){
-    const placed=await get('SELECT code FROM shop_orders WHERE channel_id=$1 AND sender_id=$2 AND code=$3',channelId,senderId,command.code);
+    const placed=await get('SELECT code,status FROM shop_orders WHERE channel_id=$1 AND sender_id=$2 AND code=$3',channelId,senderId,command.code);
+    if(placed?.status==='cancelled')return 'Đơn '+placed.code+' đã hủy. Bạn hãy đặt lại nếu cần nhé.';
     if(placed)return reply('placed',{code:placed.code});
   }
   const draft=await get('SELECT * FROM order_drafts WHERE channel_id=$1 AND sender_id=$2 FOR UPDATE',channelId,senderId);
@@ -278,6 +292,7 @@ export async function orderReply(channelId,senderId,text,templates,cases=[],comm
   const unavailable=items.find((line)=>!line.available);
   if(unavailable){
     await run('DELETE FROM order_drafts WHERE channel_id=$1 AND sender_id=$2',channelId,senderId);
+    if(unavailable.stockIssue)return 'Chưa chốt đơn. '+unavailable.stockIssue+'. Bạn chọn lại size hoặc số lượng nhé.';
     const missing={sku:unavailable.sku,name:unavailable.name,price:unavailable.unit_price,in_stock:false};
     return reply('unavailable',productValues(missing));
   }
@@ -315,7 +330,7 @@ export async function orderReply(channelId,senderId,text,templates,cases=[],comm
   const phone=canonicalPhone(draft.phone);
   const verified=await get('SELECT 1 FROM verified_buyers WHERE channel_id=$1 AND sender_id=$2 AND phone=$3',
     channelId,senderId,phone);
-  const needsSizeReview=items.some((line)=>line.size&&!line.variant_reviewed);
+  const needsSizeReview=items.some((line)=>line.size&&!line.stock_checked&&!line.variant_reviewed);
   const canPlace=verified&&!needsSizeReview&&!command.forceVerification;
   const response=needsSizeReview?'Shop đã nhận xác nhận đơn '+draft.code+'. Shop sẽ kiểm tra size bạn chọn trước khi lên đơn ạ.':
     canPlace?reply('placed',{code:draft.code}):reply('waiting',{code:draft.code,customer:draft.customer});
@@ -327,5 +342,6 @@ export async function orderReply(channelId,senderId,text,templates,cases=[],comm
       product.price,draft.customer,phone,draft.address,now,updatedItems,!verified||!!command.forceVerification);
   }
   await run('DELETE FROM order_drafts WHERE channel_id=$1 AND sender_id=$2',channelId,senderId);
+  if(!canPlace&&items.some(l=>l.stock_checked))return (response||'Shop đã nhận xác nhận đơn '+draft.code+'.')+' Shop đang giữ hàng theo size đã chọn trong lúc chờ duyệt.';
   return response;
 }

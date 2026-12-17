@@ -1,3 +1,4 @@
+import {parseInventory} from './inventory.mjs';
 import { markAgentKnowledgeChanged } from '../ai/agent-documents.mjs';
 import { agentIncluded, requireCatalogFeature } from '../billing/plan-features.mjs';
 import { Controller, Get, Post, Query, Req, Res } from '@nestjs/common';
@@ -105,7 +106,7 @@ function lockChannel(channelId: string) {
 }
 
 function listProducts(channelId: string) {
-  return all(`SELECT sku,name,price,in_stock,image_url,description,detail_images,source_file_id
+  return all(`SELECT sku,name,price,in_stock,size_stock,stock_revision,image_url,description,detail_images,source_file_id
     FROM catalog_products WHERE channel_id=$1 ORDER BY created_at DESC NULLS LAST,sku`,channelId);
 }
 
@@ -125,12 +126,25 @@ function productItems(items: unknown) {
     let url;
     try {url=new URL(image);} catch {}
     ensure(url?.protocol==='https:'&&!url.username&&!url.password&&!url.port,400,'Nhập URL ảnh HTTPS công khai.');
-    return {sku,name,price,stock:item.in_stock,image:url.href,detailImages:detailImages(item.detail_images),
-      description:item.description===undefined?null:string(item.description,700)};
+    const parsed=parseInventory(string(item.description,700));
+    if(item.inventory)parsed.counts=parseInventory('Tồn theo size: '+string(item.inventory,600,{required:true})).counts;
+    return {counts:parsed.counts,revision:item.stock_revision,sku,name,price,stock:item.in_stock,image:url.href,detailImages:detailImages(item.detail_images),
+      description:item.description===undefined?null:parsed.description};
   });
 }
 
-function saveProduct(channelId: string,item: ReturnType<typeof productItems>[number],fileId: string|null=null) {
+async function saveProduct(channelId: string,item: ReturnType<typeof productItems>[number],fileId: string|null=null) {
+  if(item.counts){
+    await get('SELECT sku FROM catalog_products WHERE channel_id=$1 AND sku=$2 FOR UPDATE',channelId,item.sku);
+    const old=await get('SELECT counts,revision FROM inventory_balances WHERE channel_id=$1 AND sku=$2 FOR UPDATE',channelId,item.sku);
+    if(!old){
+      await run('INSERT INTO inventory_balances(channel_id,sku,counts) VALUES($1,$2,$3)',channelId,item.sku,JSON.stringify(item.counts));
+    }else if(!fileId){
+      ensure(old.revision===item.revision,409,'Tồn kho đã thay đổi. Tải lại danh mục trước khi sửa.');
+      ensure(Object.keys(old.counts).every(k=>Object.hasOwn(item.counts,k)),400,'Giữ các size cũ và đặt số lượng bằng 0 nếu ngừng bán.');
+      await run('UPDATE inventory_balances SET counts=$3,revision=revision+1 WHERE channel_id=$1 AND sku=$2',channelId,item.sku,JSON.stringify(item.counts));
+    }
+  }
   return run(`INSERT INTO catalog_products(channel_id,sku,name,price,in_stock,image_url,description,detail_images,source_file_id)
     VALUES($1,$2,$3,$4,$5,$6,COALESCE($7::text,''),COALESCE($8::jsonb,'[]'),$9)
     ON CONFLICT(channel_id,sku) DO UPDATE SET name=excluded.name,price=excluded.price,

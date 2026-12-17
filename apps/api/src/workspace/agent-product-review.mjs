@@ -63,7 +63,7 @@ export async function resolveProductReview(user,id,body) {
     let items=[];
     if(action==='confirm'){
       items=await currentOrderItems(channel.id,requested);
-      ensure(items.every(item=>item.available),409,'Có sản phẩm đã hết hàng hoặc không còn trong danh mục.');
+      ensure(items.every(item=>item.available),409,items.find(i=>i.stockIssue)?.stockIssue||'Có sản phẩm đã hết hàng hoặc không còn trong danh mục.');
       if(selling.orders_enabled&&plan.order_management){
         ensure(!await get(`SELECT 1 FROM order_verifications WHERE channel_id=$1 AND sender_id=$2 AND status IN ('pending','verified')`,
           channel.id,current.sender_id),409,'Hội thoại đang có đơn chờ xử lý. Hãy hoàn thành đơn đó trước.');

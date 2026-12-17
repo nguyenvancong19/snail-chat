@@ -1397,8 +1397,8 @@ export async function replyTick(messaging=false) {
           if(item.bundleQuote){
             const lines=[...item.bundleQuote.sets.flat(),item.bundleQuote.extra].filter(Boolean);
             if(lines.length){
-              const latest=await all('SELECT sku,price FROM catalog_products WHERE channel_id=$1 AND in_stock AND sku=ANY($2::text[]) FOR SHARE',c.id,lines.map(l=>l.sku));
-              if(lines.some(l=>!latest.some(p=>p.sku===l.sku&&p.price===l.price)))return null;
+              const latest=await all('SELECT sku,price,size_stock FROM catalog_products WHERE channel_id=$1 AND in_stock AND sku=ANY($2::text[]) FOR SHARE',c.id,lines.map(l=>l.sku));
+              if(lines.some(l=>!latest.some(p=>p.sku===l.sku&&p.price===l.price&&(!p.size_stock||(l.size?p.size_stock[l.size]>=l.quantity:Object.values(p.size_stock).some(q=>q>=(l.quantity??1)))))))return null;
             }
           }
           return sendReply(c,item,true);
