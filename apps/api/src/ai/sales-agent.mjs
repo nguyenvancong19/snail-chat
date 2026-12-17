@@ -121,7 +121,7 @@ function relevantExcerpt(content,terms,limit){
   return excerpts.sort((a,b)=>a.index-b.index).map(part=>part.value).join('\n');
 }
 
-export async function runSalesAgent(channel,policy,text,{context='',history=[],memory,previewDocuments,customerName='',type='message',resolvePhoto}={}){
+export async function runSalesAgent(channel,policy,text,{context='',history=[],memory,batchMessages,avoidRepeat=true,previewDocuments,customerName='',type='message',resolvePhoto}={}){
   const salesPage=channel.page_purpose==='sales';
   const comment=policy.unifiedAgent&&type==='comment';
   const normalized=words(text);
@@ -194,7 +194,9 @@ export async function runSalesAgent(channel,policy,text,{context='',history=[],m
     trainingDocuments:documents.map(({id,filename,purpose,content})=>({filename,purpose,
       content:id?.startsWith('guide-')?cleanGuide(content):relevantExcerpt(cleanGuide(content),terms,1300)})),
     shopFacts:facts,productContext,currentSkuHint:likelySku,pageKnowledge:relevantExcerpt(channel.page_knowledge??'',terms,1800),
-    purpose:channel.page_purpose,type,memory,text:redactConversation(text),context:redactConversation(context),
+    purpose:channel.page_purpose,type,memory,
+    batchMessages:batchMessages?.length>1?batchMessages.map(redactConversation):undefined,
+    text:redactConversation(batchMessages?.at(-1)??text),context:redactConversation(context),
     history:history.map(({text,reply,sales_sku,role,created})=>({role,created,customer:redactConversation(text),page:isPublicInvitation(reply)?'':redactConversation(reply),sku:sales_sku??null})),
     faqs:policy.rules.filter((rule)=>rule.type==='faq'&&rule.enabled!==false).slice(0,25)
       .map(({name,reply})=>({question:name,reply})),
@@ -203,7 +205,10 @@ export async function runSalesAgent(channel,policy,text,{context='',history=[],m
   const generate=async(prompt)=>{
     try{
       const personal=customerName?' Có thể dùng {{customer_name}} khi cần xưng hô. Không tự đoán tên hoặc giới tính.':'';
-      return await completeJson({...config,shopId:channel.shop_id},prompt+personal+' Chỉ dùng catalog hiện tại cho giá, tồn và biến thể. Không dùng số liệu từ ví dụ, tài liệu hay bộ nhớ để thay thế catalog. Không suy diễn chính sách. Dùng {{shipping}} cho phí giao, {{free}} cho điều kiện miễn phí, {{refund}} cho hoàn tiền, {{returns}} cho đổi trả, {{warranty}} cho bảo hành. Chuyển người thật khi thiếu dữ kiện.'+(memory?' '+memoryInstruction:''),input,650);
+      return await completeJson({...config,shopId:channel.shop_id},prompt+personal+
+        (batchMessages?.length>1?' batchMessages là các tin khách trong cùng một lượt theo thứ tự thời gian. Hãy đọc tất cả, xử lý mọi câu hỏi trong một phản hồi ngắn, dùng ý sửa sau cùng nếu mâu thuẫn. Không mua nếu khách đổi ý hoặc chưa rõ sản phẩm.':'')+
+        (avoidRepeat&&type==='message'?' Đọc các câu Page vừa trả lời. Không chào lại, không lặp địa chỉ, liên hệ, chính sách hay câu hỏi đã trả lời trừ khi khách hỏi lại. Không tự thêm câu hỏi kết thúc. Khi khách chỉ hỏi giờ mở cửa, chỉ nêu giờ, không nhắc lại địa chỉ.':'')+
+        ' Chỉ dùng catalog hiện tại cho giá, tồn và biến thể. Không dùng số liệu từ ví dụ, tài liệu hay bộ nhớ để thay thế catalog. Không suy diễn chính sách. Dùng {{shipping}} cho phí giao, {{free}} cho điều kiện miễn phí, {{refund}} cho hoàn tiền, {{returns}} cho đổi trả, {{warranty}} cho bảo hành. Chuyển người thật khi thiếu dữ kiện.'+(memory?' '+memoryInstruction:''),input,650);
     }
     catch(error){if(!clearProductQuestion)throw error;return null;}
   };
@@ -315,5 +320,5 @@ export async function runSalesAgent(channel,policy,text,{context='',history=[],m
   if(route==='public'&&type==='comment'&&policy.unifiedAgent&&
     /[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:\+?\d[ .()-]*){8,}/i.test(reply))return {action:'handoff'};
   const rendered=reply.replace(/\{\{customer_name\}\}/g,()=>customerName||'bạn').replace(/\{\{(price|stock|shipping|free|refund|returns|warranty|hours|address|contact|offer)\}\}/g,(placeholder,key)=>values[key]??facts[key]??placeholder);
-  return /\{\{/.test(rendered)||rendered.length>1000?handoff('Câu trả lời chứa trường dữ liệu chưa có hoặc vượt giới hạn.'):{action:result.action,reply:rendered,route,...(product?{sku:product.sku}:{})};
+  return /\{\{/.test(rendered)||rendered.length>1000?handoff('Câu trả lời chứa trường dữ liệu chưa có hoặc vượt giới hạn.'):{action:result.action,reply:rendered,route,...(batchMessages?{shopAddress:facts.address}:{}),...(product?{sku:product.sku}:{})};
 }

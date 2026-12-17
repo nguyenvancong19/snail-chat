@@ -133,6 +133,12 @@ export const schema = `
     UNIQUE(channel_id,remote_id)
   );
   ALTER TABLE comments ADD COLUMN IF NOT EXISTS bot_suggestion TEXT;
+  ALTER TABLE channels ADD COLUMN IF NOT EXISTS agent_wait INTEGER NOT NULL DEFAULT 12;
+  ALTER TABLE channels ADD COLUMN IF NOT EXISTS agent_limit INTEGER NOT NULL DEFAULT 30;
+  ALTER TABLE channels ADD COLUMN IF NOT EXISTS agent_dedupe BOOLEAN NOT NULL DEFAULT TRUE;
+  ALTER TABLE inbox_messages ADD COLUMN IF NOT EXISTS agent_batch JSONB;
+  CREATE INDEX IF NOT EXISTS agent_pending ON inbox_messages(channel_id,sender_id)
+    WHERE agent_batch IS NOT NULL AND status IN ('queued','sending');
   ALTER TABLE inbox_messages ADD COLUMN IF NOT EXISTS conversation_ai BOOLEAN NOT NULL DEFAULT FALSE;
   ALTER TABLE inbox_messages ADD COLUMN IF NOT EXISTS bot_suggestion TEXT;
   ALTER TABLE comments ADD COLUMN IF NOT EXISTS bot_blocked BOOLEAN NOT NULL DEFAULT FALSE;

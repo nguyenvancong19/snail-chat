@@ -1,3 +1,4 @@
+import { configureBehavior } from '../ai/message-batch.mjs';
 import { workDetails, workOverview } from '../shops/work-activity.mjs';
 import { pageNumber, pageSize } from '../db/pagination.mjs';
 import { ownerOnly } from '../shops/tenant.mjs';
@@ -50,6 +51,12 @@ export class WorkspaceController {
     const channel=await access(req.actor,string(id,50,{required:true}),'chat:read');
     ensure(channel.platform==='fb',400,'Bộ nhớ chỉ dùng cho Messenger.');
     return channel;
+  }
+
+  @Post('agent/behavior')
+  async behavior(@Req() req: AppRequest) {
+    const body=await jsonBody(req,4096);
+    return configureBehavior(await this.memoryChannel(req,body.channel,true),body);
   }
 
   @Post('agent/memory/settings')

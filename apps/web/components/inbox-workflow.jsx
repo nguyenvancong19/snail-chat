@@ -9,6 +9,19 @@ import { useShopAgentUsage } from './agent-usage.jsx';
 
 const durations=[[15,'15 phút'],[30,'30 phút'],[60,'1 giờ'],[120,'2 giờ']];
 
+function BatchNotice({batch}){
+  const [left,setLeft]=useState(batch.remaining);
+  useEffect(()=>{
+    const until=Date.now()+batch.remaining;
+    setLeft(batch.remaining);
+    if(batch.processing||!batch.remaining)return;
+    const timer=setInterval(()=>setLeft(Math.max(0,until-Date.now())),500);
+    return ()=>clearInterval(timer);
+  },[batch.remaining,batch.processing]);
+  return <p className="dim">{batch.processing?'Agent đang phân tích':left?'Đang chờ khách nhắn thêm':'Đang chờ xử lý'} · {batch.count} tin nhắn
+    {!batch.processing&&left>0?' · '+Math.ceil(left/1000)+' giây':''}</p>;
+}
+
 export function ConversationTakeover({item,resumeAt,canReply,openPlans,lastReplyError,takeoverActor}) {
   const {copy,intl}=useDisplayLocale();
   const usage=useShopAgentUsage(lastReplyError);
@@ -49,18 +62,18 @@ export function ConversationTakeover({item,resumeAt,canReply,openPlans,lastReply
   const countdown=[Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60]
     .map(value=>String(value).padStart(2,'0')).join(':');
   const limited=usage?.blocked||usage?.available===false;
-  const label=paused?'Nhân viên đang tiếp quản':usage?.available===false?'Agent chưa có hạn mức':
+  const label=paused?(currentActor?'Nhân viên đang tiếp quản':'Agent đang tạm dừng'):usage?.available===false?'Agent chưa có hạn mức':
     limited?'Đã chạm hạn mức gói':'Agent đang bật';
   return <>
     <section className={'takeover-panel'+(paused||limited?' paused':'')} aria-label={copy('Chế độ trả lời')}>
       <div>
         <Chip status={paused||limited?'review':'replied'}>{paused&&currentActor?copy('Đang tiếp quản')+' · '+workActorLabel(currentActor,copy):copy(label)}</Chip>
-        <p className="dim">{paused
+        {!paused&&item.agentBatch?<BatchNotice batch={item.agentBatch}/>:<p className="dim">{paused
           ?<>{copy('Agent tự bật lại sau')} <time>{countdown}</time>{' · '}{new Intl.DateTimeFormat(intl,{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Ho_Chi_Minh'}).format(until)}</>
           :copy(limited?(usage?.canReset&&usage.limitDepleted?'Chủ Shop có thể đặt lại hạn mức trong Cấu hình agent.':
             usage?.walletTokens>0?'Agent có thể dùng token trong ví nếu số dư đủ cho lượt gọi.':
             'Kiểm tra hạn mức trong Cấu hình agent hoặc trả lời thủ công.')
-            :'Agent có thể phản hồi tin nhắn mới theo cấu hình của kênh.')}</p>
+            :'Agent có thể phản hồi tin nhắn mới theo cấu hình của kênh.')}</p>}
       </div>
       {canReply&&<div className="rowactions">
         {limited&&!paused&&openPlans&&<Button onClick={openPlans}>{copy('Xem hạn mức AI')}</Button>}

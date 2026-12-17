@@ -167,7 +167,7 @@ export function MessengerComposer({ item, channel, save, quote, setQuote, templa
   const sending=useRef(false);
   const mode=item.replyMode??(item.created>Date.now()-86_400_000?'standard':'closed');
   const human=mode==='human';
-  const canSend=channel.messenger&&(human||mode==='standard')&&['review','replied','expired'].includes(item.status);
+  const canSend=channel.messenger&&(human||mode==='standard')&&(!!item.agentBatch||['review','replied','expired'].includes(item.status));
   const hint=!channel.messenger?'Kênh chưa bật Messenger.':
     mode==='closed'?'Đã quá 7 ngày. Bạn có thể soạn nháp và gửi khi khách nhắn lại.':
     mode==='takeover'?'Đã quá 24 giờ. Hãy tiếp quản để trả lời yêu cầu của khách trong vòng 7 ngày.':

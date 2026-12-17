@@ -1,3 +1,4 @@
+import {cancelBatch,takePending,enqueueBatch,readBatch,wantsPerson,conciseReply} from '../ai/message-batch.mjs';
 import { syncProfiles } from './contact-profiles.mjs';
 import { recall } from '../ai/chat-memory.mjs';
 import { skipRepeat } from '../ai/memory-context.mjs';
@@ -266,7 +267,8 @@ export async function sendFacebookPrivateReply(channel,comment,text,automatic=fa
   await transaction(async()=>{
     await finish('sent',null,mid);
     if(/^\d{1,40}$/.test(recipient)){
-      await run(`INSERT INTO messenger_page_messages(channel_id,remote_id,recipient_id,created,text,sales_sku)
+      await get('SELECT 1 FROM messenger_contacts WHERE channel_id=$1 AND sender_id=$2 FOR UPDATE',channel.id,recipient);
+  const inserted=await run(`INSERT INTO messenger_page_messages(channel_id,remote_id,recipient_id,created,text,sales_sku)
         VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(channel_id,remote_id) DO NOTHING`,channel.id,mid,recipient,Date.now(),text,sku);
     }
   });
@@ -411,6 +413,7 @@ async function storePageMessage(channel,event) {
     VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(channel_id,remote_id) DO NOTHING`,
     channel.id,mid,recipient,created,text,JSON.stringify(attachments),
     s(message.reply_to?.mid).slice(0,512)||null,appId.slice(0,40)||null);
+  if(inserted.changes)await cancelBatch(channel.id,recipient,created);
 }
 
 async function storeMessage(c,event) {
@@ -437,7 +440,9 @@ async function storeMessage(c,event) {
     ON CONFLICT (channel_id,sender_id) DO NOTHING`,c.id,sender,item.id);
   const contact=await get('SELECT last_inbound,agent_resume_at FROM messenger_contacts WHERE channel_id=$1 AND sender_id=$2 FOR UPDATE',c.id,sender);
   await run('UPDATE messenger_contacts SET last_inbound=GREATEST(last_inbound,$3),profile_refresh_at=CASE WHEN profile_checked<$4 AND last_inbound<$4 THEN 0 ELSE profile_refresh_at END WHERE channel_id=$1 AND sender_id=$2',c.id,sender,created,Date.now()-86400000);
-  if(expired||c.message_bot_mode==='off')return;
+  if(expired)return;
+  const pending=created>=contact.last_inbound?await takePending(c.id,sender):null;
+  if(c.message_bot_mode==='off')return;
   if(!agentCanAnswer(created,contact?.agent_resume_at)){
     await run('UPDATE inbox_messages SET bot_category=$2 WHERE id=$1',item.id,agentTakeoverNote);
     return;
@@ -454,6 +459,11 @@ async function storeMessage(c,event) {
     const orderReady=plan.order_management&&!expired&&queueEnabled&&created>=contact.last_inbound&&decision.action!=='blocked'&&
       c.orders_enabled&&c.page_purpose==='sales'&&!!text;
     const agent=agentEnabled(c.message_bot_policy);
+    if(agent&&created>=contact.last_inbound&&wantsPerson(text)){
+      await run("UPDATE inbox_messages SET reply_error='Khách muốn gặp nhân viên. Hãy tiếp quản cuộc trò chuyện.' WHERE id=$1",item.id);
+      await run('UPDATE messenger_contacts SET agent_resume_at=$3,takeover_actor=NULL WHERE channel_id=$1 AND sender_id=$2',c.id,sender,Date.now()+900000);
+      return;
+    }
     const checkoutAllowed=orderReady&&(!agent||c.message_bot_policy.agentMode==='auto');
     const checkoutCommand=orderCommand(text)??(checkoutAllowed&&!agent&&await naturalBuyCommand(c.id,{
       id:item.id,text,sender_id:sender,created,
@@ -474,6 +484,11 @@ async function storeMessage(c,event) {
       }
       if(enabled&&checkoutCommand&&(!agent||checkoutCommand.kind!=='quote'))return;
     }
+    if(agent&&queueEnabled&&created>=contact.last_inbound&&decision.action!=='blocked'&&
+      (text||attachments.some(a=>a.type==='image'))){
+      await enqueueBatch(c,item.id,pending);
+      return;
+    }
     if(!expired&&queueEnabled&&created>=contact.last_inbound&&decision.action!=='blocked'&&
       c.catalog_mode!=='off'&&c.page_purpose==='sales'&&catalogQuestion(text)){
       const image=await catalogImage({channel_id:c.id,sender_id:sender,created,attachments,inbound_quote_mid:quoteMid});
@@ -482,11 +497,6 @@ async function storeMessage(c,event) {
           bot_category='Tra sản phẩm theo ảnh',catalog_image_url=$2 WHERE id=$1`,item.id,image);
         return;
       }
-    }
-    if(agent&&!expired&&queueEnabled&&created>=contact.last_inbound&&text&&decision.action!=='blocked'){
-      await run(`UPDATE inbox_messages SET status='queued',automatic=1,automatic_ack=1,conversation_ai=TRUE
-        WHERE id=$1`,item.id);
-      return;
     }
     if(!expired&&queueEnabled&&created>=contact.last_inbound&&decision.action!=='blocked'&&text&&!checkoutCommand&&
       plan.order_management&&c.orders_enabled&&c.page_purpose==='sales'&&c.order_ai_mode!=='off'){
@@ -755,6 +765,13 @@ export async function queueReply(item,reply,messaging=false,requestId=null,{quot
   const media=attachment?{type:attachment.type,name:attachment.name,size:attachment.size}:null;
   const payload=human||quote||media?JSON.stringify({quote,attachment:media,human}):null;
   await transaction(async()=>{
+    if(actorId){
+      await get('SELECT 1 FROM messenger_contacts WHERE channel_id=$1 AND sender_id=$2 FOR UPDATE',item.channel_id,item.sender_id);
+      const replay=requestId&&await get(`SELECT 1 FROM inbox_messages WHERE id=$1 AND
+        (reply_request_id=$2 OR previous_replies @> jsonb_build_array(jsonb_build_object('requestId',$2::text)))`,item.id,requestId);
+      if(replay)return;
+      await cancelBatch(item.channel_id,item.sender_id,item.created);
+    }
     if(human)await requireHumanReply(item,actorId);
     const actor=actorId?await workActor((await get('SELECT shop_id FROM channels WHERE id=$1',item.channel_id))?.shop_id,actorId):null;
     const result=await run(`UPDATE inbox_messages SET status='queued',reply=$1,automatic=0,automatic_ack=0,reply_error=NULL,
@@ -762,7 +779,7 @@ export async function queueReply(item,reply,messaging=false,requestId=null,{quot
         previous_replies||jsonb_build_array(jsonb_build_object('text',reply,'sentAt',COALESCE(sent_at,created),
           'requestId',reply_request_id,'mid',reply_remote_id,'quote',reply_payload->'quote','attachment',reply_payload->'attachment',
           'actor',CASE WHEN automatic=0 THEN reply_actor END,'automatic',automatic<>0))
-        ELSE previous_replies END,reply_request_id=$4,sent_at=NULL,reply_remote_id=NULL,reply_payload=$5,queued_by=$6,reply_actor=$7
+        ELSE previous_replies END,reply_request_id=$4,sent_at=NULL,reply_remote_id=NULL,reply_payload=$5,agent_batch=NULL,queued_by=$6,reply_actor=$7
       WHERE id=$2 AND status IN ('review','replied','expired') AND created>$3
         AND ($4::text IS NULL OR (reply_request_id IS DISTINCT FROM $4 AND
           NOT previous_replies @> jsonb_build_array(jsonb_build_object('requestId',$4))))`,reply,item.id,cutoff,requestId,payload,actorId,actor?JSON.stringify(actor):null);
@@ -1028,6 +1045,10 @@ export async function replyTick(messaging=false) {
   if(messaging&&queueEnabled)await queueVerificationNotices();
   const table=messaging?'inbox_messages':'comments';
   const now=Date.now();
+  if(messaging)await run(`UPDATE inbox_messages SET status='queued',reply_claim_until=0,reply=NULL,bot_suggestion=NULL,
+    agent_batch=jsonb_set(agent_batch,'{recovered}',to_jsonb(COALESCE((agent_batch->>'recovered')::int,0)+1))
+    WHERE COALESCE((agent_batch->>'recovered')::int,0)<2 AND status='sending' AND automatic=1 AND reply_claim_until<=$1 AND agent_batch IS NOT NULL
+    AND NOT (agent_batch ? 'dispatch')`,now);
   await run(`UPDATE ${table} SET status='uncertain',reply_error='Chưa có xác nhận gửi. Hãy đối chiếu trên Meta.'
     WHERE status='sending' AND reply_claim_until<=$1`,now);
   if(messaging){
@@ -1038,7 +1059,9 @@ export async function replyTick(messaging=false) {
   const queued=await all(`SELECT m.id FROM ${table} m JOIN channels c ON c.id=m.channel_id JOIN entitled_shop_channels entitlement ON entitlement.id=c.id JOIN shops tenant ON tenant.id=c.shop_id AND tenant.status='ACTIVE'
         AND (tenant.expired_at IS NULL OR tenant.expired_at>extract(epoch FROM clock_timestamp())*1000)
       JOIN users u ON u.id=tenant.owner_id
-    WHERE u.active=1 AND u.email_verified_at IS NOT NULL AND m.status='queued' ORDER BY m.created LIMIT 8`);
+    WHERE u.active=1 AND u.email_verified_at IS NOT NULL AND m.status='queued'
+      ${messaging?"AND (m.agent_batch IS NULL OR (m.agent_batch->>'due')::bigint<=$1)":''}
+      ORDER BY m.created LIMIT 8`,...(messaging?[now]:[]));
   const results=await Promise.allSettled(queued.map(async({id})=>{
     const claimUntil=Date.now()+120_000;
     const item=await get(`UPDATE ${table} SET status='sending',reply_claim_until=$1 WHERE id=$2 AND status='queued' RETURNING *`,claimUntil,id);
@@ -1072,6 +1095,18 @@ export async function replyTick(messaging=false) {
       if((requiresOrders||verificationNotice)&&!plan?.order_management)
         return finish('review','Gói hiện tại không có Quản lý đơn hàng.');
     }
+    let batch;
+    if(messaging&&item.agent_batch&&item.automatic){
+      if(!customMessage||!agentEnabled(c.message_bot_policy)||await manuallyAnswered(item))return finish('review');
+      batch=await readBatch(item);
+      if(!batch)return finish('review','Lượt tin quá dài hoặc không đủ dữ liệu. Nhân viên cần kiểm tra.');
+      item.text=batch.messages.join('\n');
+      item.inbound_quote_mid=batch.quote;
+      if(c.catalog_mode!=='off'&&c.page_purpose==='sales'&&catalogQuestion(item.text)){
+        item.catalog_image_url=await catalogImage({...item,attachments:batch.attachments});
+      }
+      if(!item.text)return finish('review','Khách gửi ảnh. Cần thêm nội dung để tư vấn.');
+    }
     const catalogLookup=messaging&&item.automatic&&item.catalog_image_url;
     let orderLookup=messaging&&item.automatic&&item.order_auto;
     let aiReply=false;
@@ -1103,9 +1138,18 @@ export async function replyTick(messaging=false) {
         console.warn('Memory read',error.code??error.name);
         return null;
       });
-      const {history:turns=[],context='',memory}=recalled??{};
+      const {history:rawTurns=[],context='',memory}=recalled??{};
+      const turns=batch?rawTurns.filter(r=>!batch.mids.has(r.mid)):rawTurns;
+      // Compare locally, since the model history masks addresses. Never send these raw rows to the LLM.
+      const recentReplies=c.agent_dedupe!==false&&batch&&recalled&&c.memory_days?
+        (await all(`SELECT m.reply FROM inbox_messages m JOIN messenger_contacts t
+          ON t.channel_id=m.channel_id AND t.sender_id=m.sender_id
+          WHERE m.channel_id=$1 AND m.sender_id=$2 AND m.status='replied' AND m.automatic=1
+            AND m.reply IS NOT NULL AND m.sent_at BETWEEN GREATEST($3::bigint,t.memory_since) AND $4
+          ORDER BY m.sent_at DESC LIMIT 3`,c.id,item.sender_id,Math.max(c.memory_since??0,item.created-600000),item.created)).map(r=>r.reply):[];
       const history=turns.toReversed().filter(r=>r.created>item.created-600000);
-      const prompt={context,history:turns,memory};
+      const prompt={context:batch?.messages.includes(context)?'':context,history:turns,memory,
+        batchMessages:batch?.messages,avoidRepeat:c.agent_dedupe!==false};
       const currentMemory=async()=>!recalled||!!await get(`SELECT 1 FROM messenger_contacts t JOIN channels c ON c.id=t.channel_id
         WHERE t.channel_id=$1 AND t.sender_id=$2 AND t.memory_revision=$3 AND c.shop_id=$4 AND c.memory_days=$5
           AND c.memory_staff=$6 AND c.memory_preferences=$7 AND c.memory_delivery=$8 AND c.memory_since=$9`,
@@ -1121,6 +1165,10 @@ export async function replyTick(messaging=false) {
           result=tracking?{action:'reply',reply:tracking}:
             await runSalesAgent(c,policy,item.text,{...prompt,customerName:c.message_personalize?await messengerName(c,item.sender_id):''});
           if(!await currentMemory())return finish('review','Bộ nhớ vừa thay đổi.');
+          if(!tracking&&result?.action==='reply'&&recentReplies.length){
+            result.reply=conciseReply(result.reply,recentReplies,item.text,result.shopAddress);
+            if(!result.reply)return finish('review','Nội dung trùng phản hồi gần đây. Shop kiểm tra trước khi gửi.');
+          }
           if(!tracking&&result?.action==='reply'&&!memory?.note){
             const known=Object.fromEntries(Object.entries(memory?.facts??{}).filter(([,fact])=>!fact.sku||fact.sku===result.sku));
             result.reply=skipRepeat(result.reply,known);
@@ -1144,6 +1192,7 @@ export async function replyTick(messaging=false) {
             const contact=await get('SELECT last_inbound,agent_resume_at FROM messenger_contacts WHERE channel_id=$1 AND sender_id=$2 FOR UPDATE',c.id,item.sender_id);
             if(!contact||contact.last_inbound>item.created||item.created<=Date.now()-messageWindow||
               !agentCanAnswer(item.created,contact.agent_resume_at))return null;
+            if(batch&&!await get("UPDATE inbox_messages SET agent_batch=agent_batch||'{\"dispatch\":true}'::jsonb WHERE id=$1 AND status='sending' AND reply_claim_until=$2 RETURNING id",id,claimUntil))return null;
             const latest=await get(`SELECT order_cases,order_templates FROM channels WHERE id=$1 AND orders_enabled
               AND page_purpose='sales' AND message_bot_mode='rules' AND message_bot_policy=$2::jsonb FOR SHARE`,c.id,JSON.stringify(policy));
             const plan=await shopFeatures(c.shop_id);
@@ -1326,13 +1375,24 @@ export async function replyTick(messaging=false) {
       }
       ensure((await shopFeatures(c.shop_id))?.feature_flags[messaging?'messages':'comments'],403,'Gói hiện tại không bao gồm tính năng này.');
       if(messaging&&item.automatic){
+        if(batch){
+          const marked=await run(`UPDATE inbox_messages SET agent_batch=agent_batch||'{"dispatch":true}'::jsonb
+            WHERE id=$1 AND status='sending' AND reply_claim_until=$2 AND automatic=1`,id,claimUntil);
+          if(!marked.changes)return;
+        }
         // Serialize dispatch with a staff takeover. A successful takeover cannot leave a new Agent send in flight.
         receipt=await transaction(async()=>{
           await run(`INSERT INTO messenger_contacts(channel_id,sender_id,last_inbound)
             VALUES($1,$2,$3) ON CONFLICT (channel_id,sender_id) DO NOTHING`,c.id,item.sender_id,item.created);
-          const contact=await get(`SELECT agent_resume_at FROM messenger_contacts
+          const contact=await get(`SELECT agent_resume_at,last_inbound FROM messenger_contacts
             WHERE channel_id=$1 AND sender_id=$2 FOR UPDATE`,c.id,item.sender_id);
           if(!agentCanAnswer(item.created,contact?.agent_resume_at))return null;
+          if(batch&&(contact.last_inbound>item.created||await manuallyAnswered(item)||
+            !await get(`SELECT 1 FROM inbox_messages m JOIN channels c ON c.id=m.channel_id
+              WHERE m.id=$1 AND m.status='sending' AND m.reply_claim_until=$2 AND m.automatic=1
+              AND c.message_bot_policy=$3::jsonb AND NOT EXISTS(SELECT 1 FROM messenger_page_messages p
+                WHERE p.channel_id=m.channel_id AND p.recipient_id=m.sender_id AND p.created>=m.created)`,
+              id,claimUntil,JSON.stringify(c.message_bot_policy))))return null;
           return sendReply(c,item,true);
         });
         if(!receipt)return finish('review');

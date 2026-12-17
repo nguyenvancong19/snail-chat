@@ -1,3 +1,4 @@
+import { cancelBatch } from '../ai/message-batch.mjs';
 import { displayWorkActor, recordWorkEvent, workActor } from '../shops/work-activity.mjs';
 import { access, get, run, transaction, uid } from '../db/store.mjs';
 import { agentIncluded, requirePlanFeature } from '../billing/plan-features.mjs';
@@ -52,6 +53,7 @@ export async function setConversationTakeover(user,body) {
       contact.takeover_actor=minutes?actor:null;
     }
     if(minutes){
+      await cancelBatch(channel.id,sender);
       await run(`UPDATE inbox_messages SET status='review',reply=NULL,automatic=0,automatic_ack=0,bot_category=$3
         WHERE channel_id=$1 AND sender_id=$2 AND status='queued' AND automatic=1`,channel.id,sender,agentTakeoverNote);
     }

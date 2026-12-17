@@ -1,3 +1,4 @@
+import { behavior } from '../ai/message-batch.mjs';
 import { industryOptions } from '@reeldesk/bot-rules';
 import { memorySettings } from '../ai/chat-memory.mjs';
 import { displayWorkActor, takeoverHistory } from '../shops/work-activity.mjs';
@@ -16,9 +17,12 @@ function viewActivity(row, messaging, now, ai, owner=false) {
   let status=row.status;
   if(messaging&&status==='review'&&row.created<=now-messageWindow)status='expired';
   if(status==='queued'||status==='sending')status='working';
+  const pending=messaging&&ai&&status==='working'&&row.automatic&&row.agent_batch&&!row.agent_batch.dispatch;
+  const agentBatch=pending?{count:row.agent_batch.ids.length,processing:row.status==='sending',
+    remaining:Math.max(0,row.agent_batch.due-now)}:null;
   const showingReply=['replied','working','uncertain'].includes(status);
   return {
-    ...(messaging?{agentResumeAt:row.agent_resume_at??0}:{handled:row.handled_at!=null?'manual':status==='replied'?(row.automatic?'agent':'reply'):null,privateReply:row.private_status==='sending'&&row.private_started<now-60_000
+    ...(messaging?{agentBatch,agentResumeAt:row.agent_resume_at??0}:{handled:row.handled_at!=null?'manual':status==='replied'?(row.automatic?'agent':'reply'):null,privateReply:row.private_status==='sending'&&row.private_started<now-60_000
       ?'uncertain':row.private_status??null,privateReplyError:row.private_error??null,
       privateReplyAutomatic:!!row.private_automatic,privateReplyDraft:ai?row.private_ai_draft??null:null,
       privateReplyInWindow:row.created>now-privateReplyWindow}),
@@ -38,7 +42,7 @@ function viewActivity(row, messaging, now, ai, owner=false) {
       replyActor:row.status==='replied'&&!row.automatic?displayWorkActor(row.reply_actor):null,
     }:{}),
     sentAt:messaging?row.sent_at:row.reply_sent_at,nested:!messaging&&!!row.parent_key,text:row.text,botCategory:ai?row.bot_category:null,botSuggestion:ai?row.bot_suggestion:null,botBlocked:ai&&!!row.bot_blocked,
-    status,reply:showingReply?row.reply:null,
+    status,reply:showingReply&&!pending?row.reply:null,
     replyError:row.reply_error??null,automatic:!!row.automatic,created:row.created,
   };
 }
@@ -101,7 +105,7 @@ export async function bootstrap(user,selectedShop,pagedAccounts=false) {
   const orderPages=owner&&orders?[...grants.keys()]:[];
   data.channels=(await all(`SELECT c.*, EXISTS(SELECT 1 FROM shop_orders o WHERE o.channel_id=c.id) AS has_orders
     FROM channels c WHERE c.id=ANY($1::text[]) ORDER BY c.name,c.platform`,[...grants.keys()])).map((c)=>({
-    ...(ai&&flags.messages&&c.platform==='fb'?{memory:memorySettings(c),canEditMemory:owner}:{}),
+    ...(ai&&flags.messages&&c.platform==='fb'?{behavior:behavior(c),memory:memorySettings(c),canEditMemory:owner}:{}),
     ...(owner?{needsAuthorization:['permission','webhook'].includes(c.meta_health?.status),
       authorizationSince:c.meta_health?.since??null}:{}),
     id:c.id,name:c.name,handle:c.handle,platform:c.platform,createdAt:c.created_at,topic:c.topic,industry:c.industry,purpose:c.page_purpose,permissions:orders&&c.platform==='fb'&&(c.page_purpose==='sales'||c.has_orders)?grants.get(c.id):grants.get(c.id).filter((permission)=>!permission.startsWith('order:')),

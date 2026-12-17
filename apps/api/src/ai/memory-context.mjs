@@ -47,7 +47,7 @@ export function selectHistory(rows,text,quote){
   return selected.map((r,i)=>({
     text:r.text?.slice(0,i>=selected.length-5?500:145)||'',
     reply:r.reply?.slice(0,i>=selected.length-5?500:145)||'',
-    sales_sku:r.sales_sku,created:r.created,role:r.role
+    mid:r.mid,sales_sku:r.sales_sku,created:r.created,role:r.role
   }));
 }
 export function skipRepeat(reply,facts){

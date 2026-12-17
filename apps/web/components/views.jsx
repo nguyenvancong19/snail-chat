@@ -557,7 +557,7 @@ function ThreadMessages({ item, channel, save, revision, templateRevision, focus
       <Chip status={item.status}>{copy(activityLabels[item.status])}</Chip>
     </header>
     {channel.aiToolsEnabled&&channel.messenger&&channel.messageBotMode!=='off'&&
-      <ConversationTakeover item={item} openPlans={openPlans} lastReplyError={latest?.items[0]?.replyError} resumeAt={latest?.items[0]?.agentResumeAt??item.agentResumeAt??0}
+      <ConversationTakeover item={contact} openPlans={openPlans} lastReplyError={latest?.items[0]?.replyError} resumeAt={latest?.items[0]?.agentResumeAt??item.agentResumeAt??0}
         takeoverActor={latest?.items[0]?latest.items[0].takeoverActor:item.takeoverActor} canReply={channel.permissions?.includes('chat:reply')}/>}
     {latest?.takeovers?.length>0&&<details className="staff-takeover-history">
       <summary>{copy('Lịch sử tiếp quản')}</summary>
