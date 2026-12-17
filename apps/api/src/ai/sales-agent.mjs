@@ -85,8 +85,8 @@ async function commentCatalogContext(products,text,caption,resolvePhoto){
   };
 }
 
-const factLabels={hours:'Giờ mở cửa',address:'Địa chỉ cửa hàng',contact:'Liên hệ công khai',offer:'Ưu đãi'};
-function handbookFacts(handbook){
+const factLabels={shipping:'Phí vận chuyển',free:'Điều kiện miễn phí vận chuyển',refund:'Hoàn tiền',returns:'Đổi trả',warranty:'Bảo hành',hours:'Giờ mở cửa',address:'Địa chỉ cửa hàng',contact:'Liên hệ công khai',offer:'Ưu đãi'};
+export function handbookFacts(handbook){
   const facts={};
   for(const [key,label] of Object.entries(factLabels)){
     const line=handbook.split(/\r?\n/).find((row)=>row.replace(/^\s*[-*]?\s*/,'').startsWith(label+':'));
@@ -121,7 +121,7 @@ function relevantExcerpt(content,terms,limit){
   return excerpts.sort((a,b)=>a.index-b.index).map(part=>part.value).join('\n');
 }
 
-export async function runSalesAgent(channel,policy,text,{context='',history=[],memory,customerName='',type='message',resolvePhoto}={}){
+export async function runSalesAgent(channel,policy,text,{context='',history=[],memory,previewDocuments,customerName='',type='message',resolvePhoto}={}){
   const salesPage=channel.page_purpose==='sales';
   const comment=policy.unifiedAgent&&type==='comment';
   const normalized=words(text);
@@ -137,7 +137,7 @@ export async function runSalesAgent(channel,policy,text,{context='',history=[],m
   if(!config)return handoff('AI chưa bật hoặc chưa có API key. Kiểm tra Admin → Cấu hình AI.');
   await throttle('sales-agent:'+channel.id,30,60_000);
   await throttle('sales-agent-global',120,60_000);
-  const documents=policy.unifiedAgent?(await agentDocuments(channel.id,true))
+  const documents=policy.unifiedAgent?(previewDocuments??await agentDocuments(channel.id,true))
     .filter(({purpose})=>salesPage||!['sales','support'].includes(purpose)):[];
   const handbook=documents.some(({purpose})=>purpose==='general')?'':policy.agentMarkdown??'';
   if(!handbook&&!documents.length)return handoff('Chưa có hướng dẫn cho AI agent.');
@@ -191,8 +191,8 @@ export async function runSalesAgent(channel,policy,text,{context='',history=[],m
       description:relevantExcerpt(description??'',terms,prioritySkus.has(sku)||index<4?1200:100)}));
   const input=JSON.stringify({
     handbook:relevantExcerpt(cleanGuide(handbook),terms,2200),
-    trainingDocuments:documents.map(({filename,purpose,content})=>({filename,purpose,
-      content:relevantExcerpt(cleanGuide(content),terms,1300)})),
+    trainingDocuments:documents.map(({id,filename,purpose,content})=>({filename,purpose,
+      content:id?.startsWith('guide-')?cleanGuide(content):relevantExcerpt(cleanGuide(content),terms,1300)})),
     shopFacts:facts,productContext,currentSkuHint:likelySku,pageKnowledge:relevantExcerpt(channel.page_knowledge??'',terms,1800),
     purpose:channel.page_purpose,type,memory,text:redactConversation(text),context:redactConversation(context),
     history:history.map(({text,reply,sales_sku,role,created})=>({role,created,customer:redactConversation(text),page:isPublicInvitation(reply)?'':redactConversation(reply),sku:sales_sku??null})),
@@ -203,7 +203,7 @@ export async function runSalesAgent(channel,policy,text,{context='',history=[],m
   const generate=async(prompt)=>{
     try{
       const personal=customerName?' Có thể dùng {{customer_name}} khi cần xưng hô. Không tự đoán tên hoặc giới tính.':'';
-      return await completeJson({...config,shopId:channel.shop_id},prompt+personal+(memory?' '+memoryInstruction:''),input,650);
+      return await completeJson({...config,shopId:channel.shop_id},prompt+personal+' Chỉ dùng catalog hiện tại cho giá, tồn và biến thể. Không dùng số liệu từ ví dụ, tài liệu hay bộ nhớ để thay thế catalog. Không suy diễn chính sách. Dùng {{shipping}} cho phí giao, {{free}} cho điều kiện miễn phí, {{refund}} cho hoàn tiền, {{returns}} cho đổi trả, {{warranty}} cho bảo hành. Chuyển người thật khi thiếu dữ kiện.'+(memory?' '+memoryInstruction:''),input,650);
     }
     catch(error){if(!clearProductQuestion)throw error;return null;}
   };
@@ -314,6 +314,6 @@ export async function runSalesAgent(channel,policy,text,{context='',history=[],m
   const values=product?productValues(product):{};
   if(route==='public'&&type==='comment'&&policy.unifiedAgent&&
     /[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:\+?\d[ .()-]*){8,}/i.test(reply))return {action:'handoff'};
-  const rendered=reply.replace(/\{\{customer_name\}\}/g,()=>customerName||'bạn').replace(/\{\{(price|stock|hours|address|contact|offer)\}\}/g,(placeholder,key)=>values[key]??facts[key]??placeholder);
+  const rendered=reply.replace(/\{\{customer_name\}\}/g,()=>customerName||'bạn').replace(/\{\{(price|stock|shipping|free|refund|returns|warranty|hours|address|contact|offer)\}\}/g,(placeholder,key)=>values[key]??facts[key]??placeholder);
   return /\{\{/.test(rendered)||rendered.length>1000?handoff('Câu trả lời chứa trường dữ liệu chưa có hoặc vượt giới hạn.'):{action:result.action,reply:rendered,route,...(product?{sku:product.sku}:{})};
 }

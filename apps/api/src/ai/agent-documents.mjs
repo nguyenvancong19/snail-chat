@@ -8,7 +8,7 @@ export function agentDocuments(channelId, includeContent=false) {
   return all(`SELECT ${columns} FROM agent_documents WHERE channel_id=$1 ORDER BY created,id`,channelId);
 }
 
-export async function changeAgentDocuments(channelId, body) {
+export async function changeAgentDocuments(channelId, body, generated=false) {
   const items=body.remove?null:body.items;
   if(items!==null)ensure(Array.isArray(items)&&items.length>0&&items.length<=8,400,'Chọn từ 1 đến 8 tệp hướng dẫn.');
   const documents=items?.map((item)=>{
@@ -29,7 +29,7 @@ export async function changeAgentDocuments(channelId, body) {
       ensure(characters+documents.reduce((sum,item)=>sum+item.content.length,0)<=24_000,400,'Tổng nội dung các tệp hướng dẫn tối đa 24.000 ký tự.');
       for(const item of documents){
         await run('INSERT INTO agent_documents(channel_id,id,filename,purpose,content,created) VALUES($1,$2,$3,$4,$5,$6)',
-          channelId,uid(),item.filename,item.purpose,item.content,Date.now());
+          channelId,(generated?'guide-':'')+uid(),item.filename,item.purpose,item.content,Date.now());
       }
     }
     await markAgentKnowledgeChanged(channelId);

@@ -5,6 +5,7 @@ import { ListPagination, useListPage } from './list-pagination.jsx';
 import { useEffect, useRef, useState } from 'react';
 import { useDisplayLocale } from '../lib/display-locale.jsx';
 import { api } from '../lib/workspace.js';
+import { Training } from './training.jsx';
 import { Dialog } from './forms.jsx';
 import { Button, Field } from './ui.jsx';
 
@@ -21,7 +22,7 @@ export function PageDocuments({title,hint,accept,fieldLabel,files,choices,choose
     event.target.value='';
     if(!items.length)return;
     setError('');setNotice('');setFailedFile(null);
-    setPending(items.map((file,index)=>({file,value:choices?.[0][0]??'',key:index})));
+    setPending(items.map((file,index)=>({file,value:(choices===agentPurposes?guideFiles.get(file.name.toLowerCase()):null)??choices?.[0][0]??'',key:index})));
   }
   async function submit(event){
     event.preventDefault();
@@ -97,6 +98,10 @@ export function PageDocuments({title,hint,accept,fieldLabel,files,choices,choose
   </section>;
 }
 
+const guideFiles=new Map([
+ ['01-huong-dan-chung.md','general'],['02-tu-van-ban-hang.md','sales'],
+ ['03-chinh-sach.md','policy'],['04-cham-soc-sau-ban.md','support'],['05-phong-cach-giao-tiep.md','tone']
+]);
 const agentPurposes=Object.entries({
   general:'Hướng dẫn chung',sales:'Tư vấn và bán hàng',policy:'Chính sách cửa hàng',
   support:'Chăm sóc sau bán',tone:'Phong cách giao tiếp',
@@ -123,7 +128,10 @@ export function AgentDocuments({channel,onFilesChange,hasLegacyGuide=false}){
     setFiles(result.files);
     onFilesChange?.(result.files);
   }
-  return <PageDocuments title="Tệp hướng dẫn Agent"
+  return <>
+    <Training key={channel.id} channel={channel} files={files} legacy={hasLegacyGuide}
+      applied={items=>{setFiles(items);onFilesChange?.(items);}}/>
+    <PageDocuments title="Tệp hướng dẫn Agent"
     hint="Tải lên tối đa 8 tệp Markdown hoặc TXT UTF-8. Mỗi tệp tối đa 8.000 ký tự, tổng cộng tối đa 24.000 ký tự. Chọn công việc cho từng tệp để Agent dùng đúng ngữ cảnh."
     accept=".md,.markdown,.txt" fieldLabel="Công việc của Agent" files={files} loadError={loadError} choices={agentPurposes}
     choose={async(file,purpose)=>{
@@ -143,5 +151,5 @@ export function AgentDocuments({channel,onFilesChange,hasLegacyGuide=false}){
       :"Agent sẽ ngừng dùng tài liệu này cho các phản hồi mới."}
     describe={(file)=><>{copy(agentPurposes.find(([id])=>id===file.purpose)?.[1])} · {file.characters.toLocaleString(intl)} {copy("ký tự")}</>}
     loadPreview={(file)=>api(query+'&'+new URLSearchParams({file:file.id}))}
-    renderPreview={(_,document)=><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{document.content}</pre>}/>;
+    renderPreview={(_,document)=><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{document.content}</pre>}/></>;
 }

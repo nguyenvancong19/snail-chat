@@ -1,0 +1,21 @@
+.sc-train{scroll-margin-top:80px;min-width:0;overflow-wrap:anywhere}
+.sc-train fieldset,.sc-train .tr-pane,.sc-train .tr-presets{display:grid;gap:14px;min-width:0;margin:0;padding:0;border:0}
+.sc-train .tr-pane{border:1px solid var(--line);padding:clamp(12px,2vw,22px);border-radius:14px}
+.sc-train .tr-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.sc-train .tr-info,.sc-train .tr-presets,.sc-train .tr-test p{background:var(--theme-soft);border-radius:12px;padding:12px;margin:0;justify-content:space-between}
+.sc-train .tr-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));align-items:start;gap:18px}
+.sc-train .field,.sc-train details,.sc-train input,.sc-train select,.sc-train textarea{min-width:0;max-width:100%}
+.sc-train small{font-size:13px;line-height:1.5;color:var(--muted);font-weight:400}
+.sc-train button:is([aria-current],[aria-pressed]){font:inherit;font-weight:600;border-radius:10px;border:1px solid var(--line);background:transparent;color:inherit;padding:9px 12px;cursor:pointer}
+.sc-train button:is([aria-current=step],[aria-pressed=true]){background:var(--control-accent);color:white;border-color:transparent}
+.sc-train :focus-visible{outline:2px solid var(--control-accent);outline-offset:3px}
+.sc-train pre{white-space:pre-wrap;font:inherit;line-height:1.7;margin:0;max-height:340px;overflow:auto}
+.sc-train summary{cursor:pointer;font-weight:600;padding:8px 0}
+.sc-train .tr-test p{width:fit-content;max-width:90%}
+.sc-train .tr-test p:first-child{margin:0 0 8px auto;border:1px solid var(--line);background:transparent}
+.sc-train .tr-row>details{flex:1 1 250px}
+.sc-train .tr-row>button,.sc-train summary{min-height:40px;white-space:normal}
+@media(max-width:640px){.sc-train .tr-row>button{flex:1 1 130px;min-height:44px}.sc-train .card-head{flex-wrap:wrap}}
+.sc-train .tr-input{padding:11px;border:1px solid var(--line);border-radius:9px;background:var(--control-fill,var(--white));color:inherit;width:100%}
+.sc-train .tr-feedback:has(.formerror){position:sticky;bottom:8px;background:var(--white);border:1px solid var(--line);padding:8px;border-radius:10px}
+.sc-train button:is([aria-current=step],[aria-pressed=true]){background:var(--control-accent,#1468b7)}

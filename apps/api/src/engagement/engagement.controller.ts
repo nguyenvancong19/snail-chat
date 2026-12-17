@@ -1,3 +1,4 @@
+import { training } from '../ai/training.mjs';
 import { agentDocument, agentDocuments, changeAgentDocuments } from '../ai/agent-documents.mjs';
 import { requireAgentFeature, requireOrderFeature, requirePlanFeature, shopFeatures, withoutFaqs } from '../billing/plan-features.mjs';
 import { isDeepStrictEqual } from 'node:util';
@@ -132,6 +133,15 @@ export class EngagementController {
       return json(res,200,ensure(document,404,'Không tìm thấy tệp.'));
     }
     return json(res,200,{files:await agentDocuments(channel.id)});
+  }
+
+  @Post('bots/agent/training')
+  async train(@Req() req: AppRequest, @Res() res: Response) {
+    const body=await jsonBody(req,256*1024);
+    const channel=await access(req.actor,string(body.channel,50,{required:true}));
+    await requireAgentFeature(channel.shop_id);
+    ensure(channel.platform==='fb',400,'Chọn Facebook Page.');
+    return json(res,200,await training(channel,body));
   }
 
   @Post('bots/agent/documents')

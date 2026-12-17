@@ -185,6 +185,16 @@ export const schema = `
   );
   ALTER TABLE catalog_products ADD COLUMN IF NOT EXISTS detail_images JSONB NOT NULL DEFAULT '[]';
   ALTER TABLE catalog_products ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT '';
+  CREATE TABLE IF NOT EXISTS agent_training_forms (
+    channel_id TEXT PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE,
+    revision TEXT NOT NULL, draft JSONB NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS agent_training_versions (
+    channel_id TEXT REFERENCES channels(id) ON DELETE CASCADE,
+    id TEXT NOT NULL, created BIGINT NOT NULL, kind TEXT NOT NULL,
+    snapshot JSONB NOT NULL, PRIMARY KEY(channel_id,id)
+  );
+  CREATE INDEX IF NOT EXISTS training_recent ON agent_training_versions(channel_id,created DESC);
   CREATE TABLE IF NOT EXISTS agent_documents (
     channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
     id TEXT NOT NULL,
