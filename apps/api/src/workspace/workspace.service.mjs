@@ -1,3 +1,4 @@
+import { industryOptions } from '@reeldesk/bot-rules';
 import { memorySettings } from '../ai/chat-memory.mjs';
 import { displayWorkActor, takeoverHistory } from '../shops/work-activity.mjs';
 import { pageSize } from '../db/pagination.mjs';
@@ -103,7 +104,7 @@ export async function bootstrap(user,selectedShop,pagedAccounts=false) {
     ...(ai&&flags.messages&&c.platform==='fb'?{memory:memorySettings(c),canEditMemory:owner}:{}),
     ...(owner?{needsAuthorization:['permission','webhook'].includes(c.meta_health?.status),
       authorizationSince:c.meta_health?.since??null}:{}),
-    id:c.id,name:c.name,handle:c.handle,platform:c.platform,createdAt:c.created_at,topic:c.topic,purpose:c.page_purpose,permissions:orders&&c.platform==='fb'&&(c.page_purpose==='sales'||c.has_orders)?grants.get(c.id):grants.get(c.id).filter((permission)=>!permission.startsWith('order:')),
+    id:c.id,name:c.name,handle:c.handle,platform:c.platform,createdAt:c.created_at,topic:c.topic,industry:c.industry,purpose:c.page_purpose,permissions:orders&&c.platform==='fb'&&(c.page_purpose==='sales'||c.has_orders)?grants.get(c.id):grants.get(c.id).filter((permission)=>!permission.startsWith('order:')),
     botMode:ai?(c.bot_mode==='auto'&&!c.comment_policy?'review':c.bot_mode):'off',policy:knowledgePolicy(c.comment_policy),
     ordersEnabled:orders&&c.platform==='fb'&&c.page_purpose==='sales'&&c.orders_enabled,aiToolsEnabled:ai,messageBotMode:ai?c.message_bot_mode:'off',
     messageBotPolicy:knowledgePolicy(c.message_bot_policy),messageGreeting:ai?c.message_greeting:null,messagePersonalize:ai&&c.message_personalize,
@@ -242,11 +243,13 @@ export async function commentThread(user,id,offset=0) {
 export async function saveChannel(user,body) {
   const id=string(body.id,50);
   ensure(id,400,'Hãy kết nối tài khoản Facebook hoặc Instagram để tạo kênh.');
-  await access(user,id);
+  const channel=await access(user,id);
   const purpose=body.purpose==null?null:choicesOf(body.purpose,['sales','news','entertainment']);
-  await run(`UPDATE channels SET topic=$1,page_purpose=COALESCE($3,page_purpose),
+  const industry=body.industry===undefined?channel.industry:string(body.industry,80);
+  ensure(!industry||industryOptions((purpose??channel.page_purpose)==='sales').includes(industry),400,'Lĩnh vực không phù hợp với kênh.');
+  await run(`UPDATE channels SET industry=$4,topic=$1,page_purpose=COALESCE($3,page_purpose),
     orders_enabled=CASE WHEN $3<>'sales' THEN FALSE ELSE orders_enabled END,
-    catalog_mode=CASE WHEN $3<>'sales' THEN 'off' ELSE catalog_mode END WHERE id=$2`,string(body.topic,500),id,purpose);
+    catalog_mode=CASE WHEN $3<>'sales' THEN 'off' ELSE catalog_mode END WHERE id=$2`,string(body.topic,500),id,purpose,industry||null);
 }
 
 export async function commentInbox(user,{channel,status,before}) {

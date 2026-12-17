@@ -3,7 +3,7 @@
 import { useDisplayLocale } from '../lib/display-locale.jsx';
 
 import { useEffect, useId, useRef, useState } from 'react';
-import { acknowledgementTemplates, decideBotReply, renderBotReply, validateBotPolicy } from '@reeldesk/bot-rules';
+import { industryOptions, acknowledgementTemplates, decideBotReply, renderBotReply, validateBotPolicy } from '@reeldesk/bot-rules';
 import { channelIdentity } from '../lib/workspace.js';
 import { Brand, Button, Field, FilePicker, PlatformIcon } from './ui.jsx';
 import { AiDraft } from './openrouter.jsx';
@@ -184,10 +184,15 @@ export function Login({ submit, resend, startRecovery=false,startRegistration=fa
 
 export function ChannelForm({ channel, close, save, connect }) {
   const {copy}=useDisplayLocale();
-  return <Dialog title={copy("Cấu hình kênh")} close={close} submit={(form)=>save('channels',{id:channel.id,topic:form.get('topic'),purpose:form.get('purpose')})}>
+  const [purpose,setPurpose]=useState(channel.purpose);
+  const [industry,setIndustry]=useState(channel.industry??'');
+  return <Dialog title={copy("Cấu hình kênh")} close={close} submit={(form)=>save('channels',{id:channel.id,topic:form.get('topic'),industry:form.get('industry')??'',purpose:form.get('purpose')})}>
     <p className="notice"><strong>{channel.name}</strong><br/>{channelIdentity(channel)}</p>
     {channel.platform==='fb'&&<Field label={copy("Mục đích của Page")}>
-      <select name="purpose" defaultValue={channel.purpose} aria-describedby="channel-purpose-hint">
+      <select name="purpose" value={purpose} onChange={e=>{
+        setPurpose(e.target.value);
+        if(!industryOptions(e.target.value==='sales').includes(industry))setIndustry('');
+      }} aria-describedby="channel-purpose-hint">
         <option value="sales">{copy("Bán hàng")}</option>
         <option value="news">{copy("Tin tức")}</option>
         <option value="entertainment">{copy("Giải trí")}</option>
@@ -196,6 +201,13 @@ export function ChannelForm({ channel, close, save, connect }) {
     {channel.platform==='fb'&&<p className="bot-hint" id="channel-purpose-hint">
       {copy("Chọn Bán hàng để có thể tạo đơn và bật chốt đơn cho Agent. Khi chuyển sang Tin tức hoặc Giải trí, đơn cũ vẫn được lưu.")}
     </p>}
+    {channel.platform==='fb'&&<Field label="Lĩnh vực của kênh">
+      <select name="industry" value={industry} onChange={e=>setIndustry(e.target.value)}>
+        <option value="">Chọn trong trợ lý huấn luyện</option>
+        {industryOptions(purpose==='sales').map(n=><option key={n}>{n}</option>)}
+      </select>
+      <small>Trợ lý sẽ dùng mẫu này. Khi đổi lĩnh vực, hãy xem lại và áp dụng lại hướng dẫn để cập nhật Agent.</small>
+    </Field>}
     <Field label={copy("Ghi chú chủ đề của kênh")}><textarea name="topic" defaultValue={channel.topic} maxLength={500}/></Field>
     <Button icon="link" onClick={()=>connect(channel.platform,channel.id)}>{channel.connected?copy("Cấp lại quyền"):copy("Kết nối tài khoản")}</Button>
   </Dialog>;

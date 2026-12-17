@@ -226,3 +226,37 @@ export function renderBotReply(template, {customerName, pageName}) {
   return template.replace(/\{\{(customer_name|page_name)\}\}/g, (_, key) =>
     key === 'customer_name' ? customerName || 'bạn' : pageName).slice(0,1000);
 }
+
+export const presets={
+ 'Thời trang':{needs:'Nhu cầu, chiều cao, cân nặng và sở thích nếu cần chọn size',variant:'Màu, size và mã mẫu',match:'Đối chiếu bảng size của từng mẫu, không đoán nếu thiếu bảng.'},
+ 'Mỹ phẩm':{needs:'Mục đích sử dụng, loại da và thành phần cần tránh',variant:'Dung tích, màu và phiên bản',limits:'Không chẩn đoán hoặc hứa hiệu quả điều trị.'},
+ 'Ăn uống':{needs:'Số người, khẩu vị và thành phần cần tránh',variant:'Khẩu phần và tùy chọn',limits:'Không cam kết an toàn dị ứng nếu chưa kiểm tra thành phần.'},
+ 'Điện tử':{needs:'Thiết bị đang dùng, mục đích và ngân sách',variant:'Đời máy, cấu hình và mã phiên bản',match:'Kiểm tra tính tương thích theo thông số trong danh mục.'},
+ 'Dịch vụ':{needs:'Nhu cầu, khu vực và thời gian mong muốn',limits:'Chưa xác nhận lịch khi chưa được nhân viên kiểm tra.'},
+ 'Khác':{},
+ 'Nội dung cộng đồng':{goal:'Giới thiệu nội dung Page',limits:'Không trích dẫn thông tin chưa được xác thực.'}
+};
+
+export const trainingSkip='Chưa áp dụng';
+export function industryOptions(sales){
+ return Object.keys(presets).filter(n=>sales?n!=='Nội dung cộng đồng':['Nội dung cộng đồng','Dịch vụ','Khác'].includes(n));
+}
+export function switchIndustry(form,name,sales){
+ const result={...form,industry:name};
+ // Older drafts may contain suggestions from several presets.
+ for(const preset of Object.values(presets)){
+  for(const [key,value] of Object.entries(preset))if(result[key]===value)result[key]='';
+ }
+ for(const [key,value] of Object.entries(presets[name]??{})){
+  if((sales||['goal','limits'].includes(key))&&!result[key]?.trim())result[key]=value;
+ }
+ return result;
+}
+export function trainingIssue(field,value){
+ const [,label,hint,required]=field;
+ const v=value?.trim();
+ if(!v)return required?'Nhập '+label.toLowerCase()+' để tiếp tục.':'Điền thông tin hoặc chọn “Chưa áp dụng”.';
+ if(v===trainingSkip)return required?'Mục này cần thông tin cụ thể.':'';
+ if(/[\u0000-\u001f\u007f\ufffd\u2028\u2029]|[{}<>]/u.test(v)||v.length>300)return 'Dùng văn bản thuần tối đa 300 ký tự, bỏ các dấu ngoặc nhọn và dấu lớn, bé.';
+ return Array.isArray(hint)&&!hint.includes(v)?'Hãy chọn một giá trị trong danh sách.':'';
+}

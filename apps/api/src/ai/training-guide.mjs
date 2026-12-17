@@ -1,3 +1,4 @@
+import {trainingIssue,trainingSkip,industryOptions} from '@reeldesk/bot-rules';
 import {ensure,string} from '../http/validation.mjs';
 
 // One schema drives the form, validation, Markdown and model's allowed vocabulary.
@@ -63,16 +64,15 @@ export const groups=[
 export function sections(sales){
  return groups.filter(([id])=>sales||!['sales','support'].includes(id)).map(([id,title,slug,fields,rules])=>({
   id,title,filename:String(groups.findIndex(g=>g[0]===id)+1).padStart(2,'0')+'-'+slug+'.md',
-  fields:!sales&&id==='policy'?fields.slice(-1):!sales&&id==='general'?fields.map(f=>f[0]==='goal'?[f[0],f[1],f[2].filter(x=>!x.includes('sản phẩm')),true]:f):fields,rules
+  fields:!sales&&id==='policy'?fields.slice(-1):!sales&&id==='general'?fields.map(f=>f[0]==='industry'?[f[0],f[1],industryOptions(false),true]:f[0]==='goal'?[f[0],f[1],f[2].filter(x=>!x.includes('sản phẩm')),true]:f):fields.map(f=>f[0]==='industry'?[f[0],f[1],industryOptions(sales),true]:f),rules
  }));
 }
 export function cleanForm(schema,input,ready){
  const form={};
  for(const {fields} of schema)for(const [key,label,hint,required] of fields){
   const v=string(input?.[key],300);
-  ensure(!/[\u0000-\u001f\u007f\ufffd\u2028\u2029]|[{}<>]/u.test(v),400,'Dùng một dòng văn bản thuần cho “'+label+'”.');
-  ensure(!ready||!required||v,400,'Hãy điền “'+label+'”.');
-  ensure(!v||!Array.isArray(hint)||hint.includes(v),400,'Lựa chọn không hợp lệ ở “'+label+'”.');
+  const problem=trainingIssue([key,label,hint,required],v);
+  ensure(!problem||(!ready&&!v),400,label+' · '+problem);
   form[key]=v;
  }
  return form;
@@ -89,7 +89,7 @@ export function renderGuide(group,form,plan){
  const ids=plan?.[id];
  ensure(Array.isArray(ids)&&ids.length>=2&&ids.length<=rules.length&&new Set(ids).size===ids.length&&
   ids.every(n=>Number.isInteger(n)&&n>=0&&n<rules.length),502,'AI trả hướng dẫn không hợp lệ. Hãy tạo lại.');
- const lines=fields.filter(([k])=>form[k]).map(([k,label])=>'- '+label+': '+form[k]);
+ const lines=fields.filter(([k])=>form[k]&&form[k]!==trainingSkip).map(([k,label])=>'- '+label+': '+form[k]);
  const content=['# '+title,guard[id], 'Chỉ hỏi phần còn thiếu trong hội thoại và bộ nhớ được phép dùng.','## Thông tin đã xác nhận',...lines,
  '## Cách xử lý',...ids.map(n=>'- '+rules[n])].join('\n');
  return {filename,purpose:id,content};

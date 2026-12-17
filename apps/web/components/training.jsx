@@ -4,14 +4,8 @@ import {api} from '../lib/workspace.js';
 import {Button,CardHead} from './ui.jsx';
 import './training.css';
 
-const presets={
- 'Thời trang':{needs:'Nhu cầu, chiều cao, cân nặng và sở thích nếu cần chọn size',variant:'Màu, size và mã mẫu',match:'Đối chiếu bảng size của từng mẫu, không đoán nếu thiếu bảng.'},
- 'Mỹ phẩm':{needs:'Mục đích sử dụng, loại da và thành phần cần tránh',variant:'Dung tích, màu và phiên bản',limits:'Không chẩn đoán hoặc hứa hiệu quả điều trị.'},
- 'Ăn uống':{needs:'Số người, khẩu vị và thành phần cần tránh',variant:'Khẩu phần và tùy chọn',limits:'Không cam kết an toàn dị ứng nếu chưa kiểm tra thành phần.'},
- 'Điện tử':{needs:'Thiết bị đang dùng, mục đích và ngân sách',variant:'Đời máy, cấu hình và mã phiên bản',match:'Kiểm tra tính tương thích theo thông số trong danh mục.'},
- 'Dịch vụ':{needs:'Nhu cầu, khu vực và thời gian mong muốn',limits:'Chưa xác nhận lịch khi chưa được nhân viên kiểm tra.'},
- 'Nội dung cộng đồng':{goal:'Giới thiệu nội dung Page',limits:'Không trích dẫn thông tin chưa được xác thực.'}
-};
+import {industryOptions,switchIndustry,trainingIssue,trainingSkip} from '@reeldesk/bot-rules';
+import {examples} from './training-examples.js';
 const split='\n## Cách xử lý\n';
 function download(name,content){
  const a=document.createElement('a');
@@ -25,9 +19,26 @@ export function Training({channel,files,applied,legacy}){
  const [turns,chat]=useState([]),[text,write]=useState(''),[confirm,review]=useState(false);
  const lock=useRef(false),top=useRef(null);
  const schema=data?.schema??[],docs=data?.draft.docs??[],group=schema[step],doc=docs[tab];
- const changed=schema.filter(g=>g.fields.some(([k])=>data.draft.source[g.id]?.[k]!==form[k]?.trim()));
+ const industryChanged=docs.length>0&&data.draft.source.general?.industry!==form.industry;
+ const changed=schema.filter(g=>g.fields.some(([k])=>data.draft.source[g.id]?.[k]!==form[k]?.trim()||industryChanged));
  const dirty=schema.some(g=>g.fields.some(([k])=>(form[k]??'')!==(data.draft.form[k]??'')));
- const missing=schema.flatMap((g,i)=>g.fields.filter(([k,,,required])=>required&&!form[k]?.trim()).map(f=>({i,label:f[1]})));
+ const [attempted,attempt]=useState(false);
+ const [choosing,choose]=useState(false);
+ const missing=schema.flatMap((g,i)=>g.fields.filter(f=>trainingIssue(f,form[f[0]])).map(f=>({i,key:f[0],label:f[1]})));
+ const frontier=missing[0]?.i??schema.length;
+ const left=missing.filter(m=>m.i===step);
+ function next(){
+  if(!left.length)return move(step+1);
+  attempt(true);
+  const input=top.current.querySelector('[data-field="'+left[0].key+'"]');
+  input?.focus({preventScroll:true});input?.scrollIntoView({block:'center'});
+ }
+ function pick(name){
+  if(data.industry||(!choosing&&form.industry))return;
+  if(form.industry&&name!==form.industry&&!window.confirm('Đổi từ '+form.industry+' sang '+name+'? Các gợi ý cũ sẽ được thay. Nội dung bạn tự sửa được giữ lại để bạn kiểm tra.'))return;
+  if(form.industry!==name)update(switchIndustry(form,name,sales));
+  choose(false);
+ }
  const ready=docs.length>0&&!changed.length;
  const edited=Object.keys(edits).length>0;
  const body=d=>edits[d.purpose]??d.content;
@@ -36,7 +47,7 @@ export function Training({channel,files,applied,legacy}){
  const manualChange=data&&files&&JSON.stringify(files.filter(f=>!f.id.startsWith('guide-')).map(f=>f.filename))!==JSON.stringify(data.manual);
  const sales=channel.purpose==='sales';
  function move(i){
-  go(i);review(false);fail('');report('');
+  attempt(false);choose(false);go(i);review(false);fail('');report('');
   requestAnimationFrame(()=>top.current?.scrollIntoView({block:'start'}));
  }
  function update(values){
@@ -51,9 +62,14 @@ export function Training({channel,files,applied,legacy}){
    const res=await api('bots/agent/training','POST',{action,channel:channel.id,rev:data?.rev,context:data?.context,form,edits,...extra});
    if(action==='zip'){download('SnailChat-huong-dan.zip',Uint8Array.from(atob(res.data),c=>c.charCodeAt(0)));return;}
    if(action==='test'){chat([...turns.slice(-7),{text,reply:res.reply,sku:res.sku}]);write('');return;}
-   setData(action==='load'?res:{...data,...res});setForm(res.draft.form);edit({});chat([]);review(false);
-   if(action==='load'){toggle(true);go(res.draft.docs.length?res.schema.length:0);select(0);}
-   if(action==='restore'||action==='generate'){move(schema.length);select(Math.max(0,schema.findIndex(g=>g.id===extra.only)));}
+   setData(action==='load'?res:{...data,...res,previousIndustry:'',switched:false});setForm(res.draft.form);edit({});chat([]);review(false);
+   if(['load','restore'].includes(action)){
+    const groups=res.schema??schema;
+    const incomplete=groups.findIndex(g=>g.fields.some(f=>trainingIssue(f,res.draft.form[f[0]])));
+    const recheck=res.previousIndustry||res.draft.docs.length&&res.draft.source.general?.industry!==res.draft.form.industry||action==='restore'&&res.draft.form.industry!==form.industry;
+    toggle(true);move(recheck?0:incomplete<0?groups.length:incomplete);select(0);
+   }
+   if(action==='generate'){move(schema.length);select(Math.max(0,schema.findIndex(g=>g.id===extra.only)));}
    if(action==='apply')applied(res.files);
    report(({save:'Đã lưu nháp cho Page này.',restore:'Đã phục hồi vào bản nháp. Agent chưa thay đổi.',generate:'Đã tạo và lưu phiên bản mới.',apply:'Đã áp dụng tài liệu. Chế độ Agent giữ nguyên.',edit:'Đã lưu bản chỉnh sửa.'})[action]??'');
   }catch(e){fail(e.message);requestAnimationFrame(()=>top.current?.querySelector('[role=alert]')?.scrollIntoView({block:'center'}));}
@@ -72,27 +88,51 @@ export function Training({channel,files,applied,legacy}){
    {manualChange&&<p className="notice">Tệp thủ công vừa thay đổi. Tải lại dữ liệu trước khi tiếp tục.</p>}
    {data.switched&&<p className="notice">Loại Page đã đổi. Hãy tạo bộ hướng dẫn phù hợp.</p>}
    {!data.unified&&<p className="notice">Để dùng bộ tài liệu trong hội thoại thật, hãy cấu hình Agent hợp nhất bên dưới và chọn chế độ xử lý.</p>}
-   <nav className="tr-row" aria-label="Các bước tạo hướng dẫn">
-    {[...schema.map(g=>g.title),'Xem lại và thử'].map((label,i)=><button key={label} type="button" aria-current={step===i?'step':undefined} onClick={()=>move(i)}>{i+1}. {label}</button>)}
+   <nav className="tr-steps" style={{"--steps":schema.length+1}} aria-label="Các bước tạo hướng dẫn">
+    {[...schema.map(g=>g.title),'Xem lại và thử'].map((label,i)=><button key={label} type="button" disabled={i>frontier||i>step} aria-current={step===i?'step':undefined} onClick={()=>move(i)}><span>{i+1}</span>{label}</button>)}
    </nav>
    {group?<div className="tr-pane">
     <h3>{group.title}</h3>
     {step===0&&<div className="tr-presets">
-     <strong>Mẫu theo ngành</strong><small>Chỉ gợi ý cho ô còn trống. Bạn có thể sửa mọi gợi ý.</small>
-     <div className="tr-row">{Object.keys(presets).filter(n=>sales?n!=='Nội dung cộng đồng':['Nội dung cộng đồng','Dịch vụ'].includes(n)).map(n=>
-      <Button key={n} onClick={()=>update(Object.fromEntries(Object.entries({industry:n,...presets[n]}).filter(([k])=>!form[k]&&schema.some(g=>g.fields.some(f=>f[0]===k)))))}>{n}</Button>)}</div>
+     <div className="tr-row">
+      <strong>Lĩnh vực * · {form.industry||'Chọn một mẫu'}</strong>
+      {form.industry&&!data.industry&&<Button onClick={()=>choose(!choosing)}>{choosing?'Hủy đổi':'Đổi mẫu'}</Button>}
+     </div>
+     <small>{data.industry?'Đang dùng lĩnh vực của Page. Để đổi, vào Quản lý kênh → Cấu hình kênh, sau đó tải lại trợ lý.':'Chọn một ngành để nhận gợi ý. Khi áp dụng, lĩnh vực này sẽ được lưu cho kênh.'}</small>
+     {data.previousIndustry&&<small>Lĩnh vực trước đây là {data.previousIndustry}. Hãy kiểm tra lại nội dung đã nhập.</small>}
+     {(!form.industry||choosing)&&<div className="tr-row">{industryOptions(sales).map((n,i)=>
+       <Button key={n} data-field={i===0?'industry':undefined} disabled={n===form.industry} onClick={()=>pick(n)}>{n}</Button>)}</div>}
+     {attempted&&!form.industry&&<span className="formerror">Hãy chọn lĩnh vực.</span>}
     </div>}
-    <p className="dim">* Bắt buộc. Bỏ trống khi chưa xác định. Không nhập dữ liệu riêng của khách, giá hay tồn kho từng mã.</p>
-    <div className="tr-grid">{group.fields.map(([key,label,hint,required])=><label className="field" key={key}>
-     <span>{label}{required?' *':''}</span>
-     {Array.isArray(hint)?<select aria-required={!!required} value={form[key]??''} onChange={e=>update({[key]:e.target.value})}>
-      <option value="">Chưa thiết lập</option>{hint.map(v=><option key={v}>{v}</option>)}</select>:
-      <><input aria-required={!!required} maxLength={300} value={form[key]??''} onChange={e=>update({[key]:e.target.value})}/><small>{hint}</small></>}
-    </label>)}</div>
+    <div className="tr-row tr-progress"><small>* Cần điền. Với mục còn lại, chọn “Chưa áp dụng” nếu chưa có thông tin. Agent sẽ không dùng mục đó.</small>
+      <strong>{group.fields.length-left.length}/{group.fields.length} mục</strong></div>
+    <div className="tr-grid">{group.fields.filter(f=>f[0]!=='industry').map(field=>{
+     const [key,label,hint,required]=field;
+     const [example,note]=key==='scope'?[({
+      'Mỹ phẩm':'Chăm sóc da và trang điểm','Ăn uống':'Cơm trưa và đồ uống','Điện tử':'Máy tính và phụ kiện','Dịch vụ':'Tư vấn và thiết kế nội thất',
+      'Nội dung cộng đồng':'Tin tức và hoạt động địa phương','Thời trang':'Quần áo công sở và phụ kiện'
+     })[form.industry]||'Các nhóm sản phẩm hoặc nội dung chính',examples.scope[1]]:examples[key];
+     const skipped=form[key]===trainingSkip;
+     const issue=trainingIssue(field,form[key]);
+     const show=issue&&((attempted&&left[0]?.key===key)||!!form[key]?.trim());
+     const attrs={id:'tr-'+key,'data-field':key,'aria-describedby':'help-'+key,'aria-invalid':!!show,'aria-required':!!required,
+      disabled:skipped,value:skipped?'':form[key]??'',onChange:e=>update({[key]:e.target.value})};
+     return <div className="tr-field" key={key}>
+      <label htmlFor={attrs.id}>{label}{required?' *':''}</label>
+      {Array.isArray(hint)?<select {...attrs}><option value="">{skipped?trainingSkip:'Chọn một phương án'}</option>{hint.map(v=><option key={v}>{v}</option>)}</select>:
+       <input {...attrs} maxLength={300} placeholder={skipped?trainingSkip:'Ví dụ: '+example}/>}
+      <small id={'help-'+key}>{show?<span className="formerror">{issue}</span>:<>{!Array.isArray(hint)&&!hint.startsWith('Ví dụ')&&hint.split('.')[0]+'. '}{note}</>}</small>
+      {!required&&<label className="tr-skip"><input type="checkbox" checked={skipped} onChange={e=>{
+       if(e.target.checked&&form[key]?.trim()&&!window.confirm('Bỏ nội dung mục “'+label+'” khỏi hướng dẫn?'))return;
+       update({[key]:e.target.checked?trainingSkip:''});
+      }}/> Chưa áp dụng</label>}
+     </div>;
+    })}</div>
+    {attempted&&left.length>0&&<p role="alert" className="formerror">Còn {left.length} mục cần hoàn thành. Bắt đầu từ “{left[0].label}”.</p>}
     {group.id==='tone'&&<blockquote className="tr-info">{form.hello||form.example||({ 'Thân thiện':'Chào bạn, mình có thể giúp gì cho bạn hôm nay?', 'Chuyên nghiệp':'Xin chào, anh/chị cần hỗ trợ thông tin nào ạ?', 'Trẻ trung':'Chào bạn! Hôm nay bạn muốn tìm hiểu gì nhỉ?', 'Nhẹ nhàng':'Mình lắng nghe đây, bạn cần hỗ trợ gì ạ?', 'Ngắn gọn':'Chào bạn, mình hỗ trợ gì ạ?' })[form.style]||'Chọn giọng điệu để xem ví dụ.'}</blockquote>}
-    <div className="tr-row"><Button disabled={!step} onClick={()=>move(step-1)}>Quay lại</Button>
+    <div className="tr-row tr-actions"><Button disabled={!step} onClick={()=>move(step-1)}>Quay lại</Button>
      <Button onClick={()=>act('save')}>Lưu nháp</Button>
-     <Button variant="primary" onClick={()=>move(step+1)}>Tiếp tục</Button></div>
+     <Button variant="primary" disabled={choosing} onClick={next}>Tiếp tục</Button></div>
    </div>:<>
     <div className="tr-pane">
      <h3>Kiểm tra trước khi sử dụng</h3>
@@ -102,7 +142,8 @@ export function Training({channel,files,applied,legacy}){
      <small>AI chọn và sắp xếp hướng dẫn. Hệ thống giữ nguyên dữ kiện đã nhập. Tạo và trò chuyện thử sử dụng hạn mức AI của shop.</small>
      <div className="tr-row"><Button onClick={()=>act('save')}>Lưu nháp</Button>
       <Button variant="primary" onClick={()=>act('generate')}>{docs.length?'Tạo lại cả bộ':'Tạo '+schema.length+' tài liệu bằng AI'}</Button></div>
-     {!!docs.length&&!!changed.length&&<div className="tr-row">Cần cập nhật {changed.map(g=><Button key={g.id} onClick={()=>act('generate',{only:g.id})}>{g.title}</Button>)}</div>}
+     {industryChanged&&<small>Lĩnh vực đã đổi. Hãy tạo lại cả bộ để dùng cùng một mẫu.</small>}
+     {!industryChanged&&!!docs.length&&!!changed.length&&<div className="tr-row">Cần cập nhật {changed.map(g=><Button key={g.id} onClick={()=>act('generate',{only:g.id})}>{g.title}</Button>)}</div>}
     </div>
     {ready&&doc&&<>
      <div className="tr-pane">

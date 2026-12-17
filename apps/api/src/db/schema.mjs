@@ -185,6 +185,7 @@ export const schema = `
   );
   ALTER TABLE catalog_products ADD COLUMN IF NOT EXISTS detail_images JSONB NOT NULL DEFAULT '[]';
   ALTER TABLE catalog_products ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT '';
+  ALTER TABLE channels ADD COLUMN IF NOT EXISTS industry TEXT;
   CREATE TABLE IF NOT EXISTS agent_training_forms (
     channel_id TEXT PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE,
     revision TEXT NOT NULL, draft JSONB NOT NULL
