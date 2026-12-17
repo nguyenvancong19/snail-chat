@@ -6,7 +6,7 @@ import { ListPagination, listPageSize, useListPage } from './list-pagination.jsx
 
 import { useDisplayLocale } from '../lib/display-locale.jsx';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { activityLabels, api, botLabels, channelIdentity, formatDate, platformLabel, workActorLabel } from '../lib/workspace.js';
+import { activityLabels, api, botLabels, channelIdentity, formatDate, platformLabel, workActorLabel, showAgentSettings } from '../lib/workspace.js';
 import { Button, CardHead, Chip, Empty, Field, MetricGrid, PageAvatar, PlatformIcon, PostThumbnail, Title } from './ui.jsx';
 import { ConversationTakeover } from './inbox-workflow.jsx';
 import { BotReplyPicker, Dialog } from './forms.jsx';
@@ -899,7 +899,7 @@ function Activity({ state, save, go, activityVersion, kind, selectedChannel, set
     </div>
     {canSync&&syncOpen&&<CommentSyncPicker key={channel} channel={source} queueEnabled={state.meta?.commentSync}
       onSynced={()=>{setStatus('');setSyncRevision((value)=>value+1);}}/>}
-    <ActivityItems openPlans={state.shops?.some(shop=>shop.id===state.activeShopId&&shop.role==='OWNER')?()=>go(state.hasPurchasedPlan?'bots':'billing'):undefined} key={kind+':'+channel+':'+status+':'+(activityTarget?.version??'')} {...{kind,channel,status,state,save,templateRevision,onHandled}} target={activityTarget?.kind===kind?activityTarget:null} activityVersion={revision}/>
+    <ActivityItems openPlans={state.shops?.some(shop=>shop.id===state.activeShopId&&shop.role==='OWNER')?()=>go(showAgentSettings(state)?'bots':'billing'):undefined} key={kind+':'+channel+':'+status+':'+(activityTarget?.version??'')} {...{kind,channel,status,state,save,templateRevision,onHandled}} target={activityTarget?.kind===kind?activityTarget:null} activityVersion={revision}/>
     {messaging&&templatesOpen&&channels.length>0&&<MessengerTemplates channels={channels} selectedChannel={channel}
       close={()=>setTemplatesOpen(false)} onChange={()=>setTemplateRevision((value)=>value+1)}/>}
   </>;

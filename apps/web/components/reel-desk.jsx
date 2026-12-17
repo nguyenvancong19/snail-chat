@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { accountHome, activeShop, api, emptyWorkspace, ensureBrowserSession, selectShop } from '../lib/workspace.js';
+import { accountHome, activeShop, api, emptyWorkspace, ensureBrowserSession, selectShop, showAgentSettings } from '../lib/workspace.js';
 import { AdminBilling, ServicePlans } from './billing.jsx';
 import { Brand, Button } from './ui.jsx';
 import { BotConfiguration, BotKnowledge } from './bot-workspace.jsx';
@@ -470,7 +470,7 @@ export default function SnailChat({ adminArea=false, loginArea=false }) {
   const groups=admin?[adminNav]:[
     ...userGroups.map((group)=>group.filter(([key])=>{
       if(key==='channels')return canRecover;
-      if(key==='bots')return owner&&workspace.hasPurchasedPlan===true;
+      if(key==='bots')return showAgentSettings(workspace);
       if(!workspace.activeShopId||workspace.shopAccessLimited)return false;
       if(key==='orders')return orders&&(owner||staff)&&workspace.channels.some((channel)=>channel.permissions?.includes('order:manage'));
       if((key==='messages'&&!messages)||(key==='comments'&&!comments))return false;

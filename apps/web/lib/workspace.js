@@ -1,3 +1,9 @@
+// A plan can be assigned directly. Past buyers also retain the read-only wallet view.
+export function showAgentSettings(state) {
+  return state.memberRole==='OWNER' && !!state.activeShopId &&
+    ((!state.shopAccessLimited && state.planFeatures?.agent_enabled===true) || state.hasPurchasedPlan===true);
+}
+
 export const platformLabel = (value) => value === 'fb' ? 'Facebook Page' : 'Instagram';
 export const channelIdentity = (channel) => channel.platform === 'fb' && /^\d+$/.test(channel.handle)
   ? 'Page ID · '+channel.handle : '@'+channel.handle;
