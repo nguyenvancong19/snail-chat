@@ -58,7 +58,7 @@ async function simulate(c,docs,body){
  const memory=c.memory_days?{facts:c.memory_preferences?factsFrom([...history,{text:mask(text),created:Date.now()}]):{},summary:'',note:''}:undefined;
  const result=await runSalesAgent(c,policy,text,{previewDocuments:docs,history,memory,bundle:body.history?.at?.(-1)?.bundle});
  const labels={buy:'Sẽ chuyển sang bước đặt hàng nếu được bật.',photos:'Sẽ đề xuất gửi ảnh.',ignore:'Agent sẽ bỏ qua tin này.',handoff:'Cần nhân viên hỗ trợ.'};
- return {bundle:result.bundle,reply:result.reply||result.reason||labels[result.action]||'Cần nhân viên hỗ trợ.',sku:result.sku??'',action:result.action};
+ return {bundle:result.bundle??result.cartState,reply:result.reply||result.reason||labels[result.action]||'Cần nhân viên hỗ trợ.',sku:result.sku??'',action:result.action};
 }
 
 export async function training(c,b){

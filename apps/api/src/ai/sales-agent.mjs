@@ -2,7 +2,7 @@ import {dialogueContext,dialogueInstruction,opening,recentTurn} from './dialogue
 import {conciseReply} from './message-batch.mjs';
 import {photoRequest} from './product-photos.mjs';
 import {feeHint,feeFor,currency} from '../orders/freight.mjs';
-import { advise } from './bundles.mjs';
+import { advise, selectedCart } from './bundles.mjs';
 import { memoryInstruction, skipRepeat } from './memory-context.mjs';
 import { activeAiConfig } from './settings.mjs';
 import { agentDocuments } from './agent-documents.mjs';
@@ -139,6 +139,17 @@ export async function runSalesAgent(channel,policy,text,{recentReplies=[],contex
   const normalized=words(text);
   if(comment&&declinesMessage(normalized))return {action:'ignore'};
   const config=await activeAiConfig();
+  const interactive=salesPage&&type==='message'&&policy.unifiedAgent;
+  if(interactive&&bundle?.cartAt&&!selectedCart(bundle))bundle=undefined;
+  const session=dialogueContext(history,interactive?bundle:null);
+  if(interactive){
+    const recent=history.filter(r=>recentTurn(r));
+    if(session.stale)bundle=undefined;
+    if(session.stale||context&&history.some(r=>!recentTurn(r)&&(r.text===context||r.reply===context)))context='';
+    if(recent.length!==history.length&&memory)memory={...memory,summary:'',facts:Object.fromEntries(
+      Object.entries(memory.facts??{}).filter(([,fact])=>!fact.sku))};
+    history=recent;
+  }
   const query=[text,context,...history.toReversed().flatMap(({text,reply,sales_sku})=>[text,reply,sales_sku])].filter(Boolean).join(' ').slice(0,6000);
   const products=salesPage?await all(`SELECT sku,name,price,in_stock,size_stock,description,jsonb_array_length(detail_images) AS detail_count FROM catalog_products
     WHERE channel_id=$1 ORDER BY (strpos(lower($2),lower(sku))>0) DESC,
@@ -155,12 +166,9 @@ export async function runSalesAgent(channel,policy,text,{recentReplies=[],contex
   if(!handbook&&!documents.length)return handoff('Chưa có hướng dẫn cho AI agent.');
   const turn=batchMessages?.length&&text===batchMessages.join('\n')?batchMessages:[text,...(batchMessages??[])];
   if(type==='message'&&salesPage&&turn.every(greetingOnly)){
-    return {action:'reply',route:'private',reply:'Dạ, shop đây ạ. Mình cần shop hỗ trợ gì ạ?'};
+    return {action:'reply',route:'private',reply:'Dạ, shop đây ạ. Mình cần shop hỗ trợ gì ạ?',cartState:selectedCart(bundle)?bundle:undefined};
   }
-  const interactive=salesPage&&type==='message'&&policy.unifiedAgent;
-  const session=dialogueContext(history,interactive?bundle:null);
   let suggestion;
-  if(interactive&&session.stale)bundle=undefined;
   const shipping=salesPage?channel.shipping_policy:null;
   if(salesPage&&type==='message'){
     const photos=photoRequest({text,products,direct:matchingProducts(products,text),bundle,history,context,match:matchingProducts});
@@ -257,7 +265,7 @@ export async function runSalesAgent(channel,policy,text,{recentReplies=[],contex
   const catalog=ranked.filter(({product},index)=>index<24||prioritySkus.has(product.sku))
     .map(({product:{sku,name,in_stock,size_stock,description,detail_count}},index)=>({sku,name,in_stock,size_stock,detail_count,
       description:relevantExcerpt(description??'',terms,prioritySkus.has(sku)||index<4?1200:100)}));
-  const oldTurn=created=>interactive&&!recentTurn({created});
+
   const input=JSON.stringify({
     ...(interactive?{...session,suggestionAvailable:!!suggestion}:{}),
     handbook:relevantExcerpt(cleanGuide(handbook),terms,2200),
@@ -267,7 +275,7 @@ export async function runSalesAgent(channel,policy,text,{recentReplies=[],contex
     purpose:channel.page_purpose,type,memory,
     batchMessages:batchMessages?.length>1?batchMessages.map(redactConversation):undefined,
     text:redactConversation(batchMessages?.at(-1)??text),context:redactConversation(interactive&&session.stale?'':context),
-    history:history.map(({text,reply,sales_sku,role,created})=>({role,created,customer:redactConversation(text),page:isPublicInvitation(reply)||oldTurn(created)?'':redactConversation(reply),sku:oldTurn(created)?null:sales_sku??null})),
+    history:history.map(({text,reply,sales_sku,role,created})=>({role,created,customer:redactConversation(text),page:isPublicInvitation(reply)?'':redactConversation(reply),sku:sales_sku??null})),
     faqs:policy.rules.filter((rule)=>rule.type==='faq'&&rule.enabled!==false).slice(0,25)
       .map(({name,reply})=>({question:name,reply})),
     catalog,
@@ -299,7 +307,11 @@ export async function runSalesAgent(channel,policy,text,{recentReplies=[],contex
     if(!canRepair||!['reply','handoff'].includes(outcome.action))return outcome;
     const duplicate=outcome.action==='reply'&&recentReplies.length&&
       !conciseReply(outcome.reply,recentReplies,text,outcome.shopAddress);
-    if(outcome.action==='reply'&&!duplicate)return outcome;
+    if(outcome.action==='reply'&&!duplicate){
+      if(selectedCart(bundle)&&result.cartContext==='keep'&&['quote','other'].includes(result.stage))
+        outcome.cartState=bundle;
+      return outcome;
+    }
     if(calls>=3)return discovery?opening():outcome;
     const reason=duplicate?'Lặp lại phản hồi gần nhất. Trả lời ý mới hoặc hỏi phần còn thiếu.':outcome.reason;
     if(!reason)return outcome;

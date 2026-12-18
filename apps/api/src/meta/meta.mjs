@@ -1185,7 +1185,7 @@ export async function replyTick(messaging=false) {
             FROM channels c,messenger_contacts contact WHERE m.id=$1 AND m.status='sending' AND m.reply_claim_until=$2
               AND c.id=m.channel_id AND c.message_bot_policy=$4::jsonb AND contact.channel_id=m.channel_id
               AND contact.sender_id=m.sender_id AND contact.last_inbound<=m.created`,
-          id,claimUntil,result.reply,JSON.stringify(policy),result.sku??null,result.bundle&&c.memory_days?JSON.stringify(result.bundle):null);
+          id,claimUntil,result.reply,JSON.stringify(policy),result.sku??null,c.memory_days?JSON.stringify(result.bundle??result.cartState??null):null);
           if(!changed.changes||policy.agentMode!=='auto')return finish('review');
           if(result.action==='photos'){
             const skus=result.photoSkus??[result.sku];
