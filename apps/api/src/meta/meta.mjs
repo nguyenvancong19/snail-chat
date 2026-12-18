@@ -1,3 +1,4 @@
+import {photoPlan} from '../ai/product-photos.mjs';
 import {cancelBatch,takePending,enqueueBatch,readBatch,wantsPerson,conciseReply} from '../ai/message-batch.mjs';
 import { syncProfiles } from './contact-profiles.mjs';
 import { recall } from '../ai/chat-memory.mjs';
@@ -807,8 +808,8 @@ async function sendMessengerPayload(channel,sender,token,message,quoteMid=null,h
 }
 
 async function sendCatalogPhotos(channel,item,token){
-  const {sku,images}=item.catalogPhotoBundle;
-  const payloads=await Promise.all(images.map(async(source,index)=>{
+  const {entries}=item.catalogPhotoBundle;
+  const payloads=await Promise.all(entries.map(async({sku,url:source},index)=>{
     if(source.startsWith('https://'))return {url:source};
     const [,type,encoded]=/^data:(image\/(?:jpeg|png|webp));base64,(.+)$/.exec(source);
     const form=new FormData();
@@ -822,6 +823,7 @@ async function sendCatalogPhotos(channel,item,token){
   let introId='';
   let delivered=0;
   try{
+    ensure(item.created>Date.now()-messageWindow,409,'Đã hết thời gian nhắn tin Messenger.');
     introId=await sendMessengerPayload(channel,item.sender_id,token,{text:item.reply});
     if(!introId)throw Object.assign(new Error('Meta chưa xác nhận tin nhắn.'),{ambiguous:true});
     const sentAt=Date.now();
@@ -832,12 +834,12 @@ async function sendCatalogPhotos(channel,item,token){
       delivered++;
       await run(`INSERT INTO messenger_page_messages(channel_id,remote_id,recipient_id,created,text,attachments)
         VALUES($1,$2,$3,$4,'',$5) ON CONFLICT(channel_id,remote_id) DO NOTHING`,channel.id,mid,item.sender_id,Date.now(),
-      JSON.stringify([{type:'image',name:sku+' · Ảnh '+(index+1),url:images[index]}]));
+      JSON.stringify([{type:'image',name:entries[index].sku+' · Ảnh '+(index+1),url:entries[index].url}]));
     }
     return {id:introId,sentAt};
   }catch(error){
     if(!introId&&!error.ambiguous)throw error;
-    throw Object.assign(new AppError(502,'Meta đã xác nhận '+delivered+'/3 ảnh. Kiểm tra Messenger trước khi gửi lại.'),{ambiguous:true});
+    throw Object.assign(new AppError(502,'Meta đã xác nhận '+delivered+'/'+entries.length+' ảnh. Kiểm tra Messenger trước khi gửi lại.'),{ambiguous:true});
   }
 }
 
@@ -1214,11 +1216,12 @@ export async function replyTick(messaging=false) {
           id,claimUntil,result.reply,JSON.stringify(policy),result.sku??null,result.bundle&&c.memory_days?JSON.stringify(result.bundle):null);
           if(!changed.changes||policy.agentMode!=='auto')return finish('review');
           if(result.action==='photos'){
-            const product=await get('SELECT detail_images FROM catalog_products WHERE channel_id=$1 AND sku=$2',c.id,result.sku);
-            if(product?.detail_images?.length!==3)return finish('review','Sản phẩm chưa đủ ba ảnh chi tiết.');
-            item.catalogPhotoBundle={sku:result.sku,images:product.detail_images};
+            const skus=result.photoSkus??[result.sku];
+            const products=await all('SELECT sku,image_url,detail_images FROM catalog_products WHERE channel_id=$1 AND sku=ANY($2::text[])',c.id,skus);
+            item.catalogPhotoBundle=photoPlan(skus,products);
+            if(!item.catalogPhotoBundle)return finish('review','Chưa tìm thấy ảnh hợp lệ cho mã sản phẩm đã chọn.');
           }
-          item.bundleQuote=result.bundle;
+          if(result.action!=='photos')item.bundleQuote=result.bundle;
           item.reply=result.reply;
           conversationReply=true;
         }else return finish('review',result?.action==='handoff'?result.reason??'AI agent chuyển shop xử lý.':null);
@@ -1337,8 +1340,11 @@ export async function replyTick(messaging=false) {
         WHERE m.id=$1 AND m.status='sending' AND m.reply_claim_until=$2 AND c.id=m.channel_id
           AND c.messenger=1 AND c.token=$4 AND c.message_bot_mode=$5
           AND c.message_bot_policy IS NOT DISTINCT FROM $6::jsonb AND c.message_greeting=$7 AND c.message_personalize=$8
-          AND ($19::text IS NULL OR EXISTS (SELECT 1 FROM catalog_products p
-            WHERE p.channel_id=c.id AND p.sku=$19 AND p.detail_images=$20::jsonb))
+          AND (NOT $19::boolean OR NOT EXISTS (
+            SELECT 1 FROM jsonb_to_recordset($20::jsonb) AS img(sku text,image_url text,detail_images jsonb)
+            WHERE NOT EXISTS (SELECT 1 FROM catalog_products p WHERE p.channel_id=c.id
+              AND p.sku=img.sku AND p.image_url IS NOT DISTINCT FROM img.image_url
+              AND p.detail_images IS NOT DISTINCT FROM img.detail_images)))
           AND (NOT $18::boolean OR EXISTS(SELECT 1 FROM messenger_contacts contact
             WHERE contact.channel_id=m.channel_id AND contact.sender_id=m.sender_id AND contact.last_inbound<=m.created))
           AND (NOT $14::boolean OR (c.orders_enabled AND c.page_purpose='sales'))
@@ -1350,7 +1356,7 @@ export async function replyTick(messaging=false) {
               AND p.name=$10 AND p.price=$11 AND p.in_stock=$12 AND p.image_url=$13)))`,
         id,claimUntil,item.reply,c.token,c.message_bot_mode,c.message_bot_policy,c.message_greeting,c.message_personalize,
         product?.sku??null,product?.name??null,product?.price??null,product?.in_stock??null,product?.image_url??null,!!orderLookup,aiReply,JSON.stringify(c.order_cases),JSON.stringify(c.order_templates),conversationReply,
-        item.catalogPhotoBundle?.sku??null,JSON.stringify(item.catalogPhotoBundle?.images??[]));
+        !!item.catalogPhotoBundle,JSON.stringify(item.catalogPhotoBundle?.rows??[]));
       if(!updated.changes){
         if(catalogLookup)await run(`UPDATE inbox_messages SET bot_suggestion=NULL
           WHERE id=$1 AND status='sending' AND reply_claim_until=$2`,id,claimUntil);

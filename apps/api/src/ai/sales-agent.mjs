@@ -1,3 +1,4 @@
+import {photoRequest} from './product-photos.mjs';
 import {feeHint,feeFor,currency} from '../orders/freight.mjs';
 import { advise } from './bundles.mjs';
 import { memoryInstruction, skipRepeat } from './memory-context.mjs';
@@ -156,6 +157,8 @@ export async function runSalesAgent(channel,policy,text,{context='',history=[],m
   }
   const shipping=salesPage?channel.shipping_policy:null;
   if(salesPage&&type==='message'){
+    const photos=photoRequest({text,products,direct:matchingProducts(products,text),bundle,history,context,match:matchingProducts});
+    if(photos)return photos;
     if(shipping&&/\b(?:ship|freeship|phi giao|cuoc giao|phi van chuyen)\b/.test(normalized)&&!/combo|chot|dat hang|tra cuu|don hang cua/.test(normalized)){
       const lines=bundle?.sets?.length===1?bundle.sets[0]:null;
       let answer=feeHint(shipping);
@@ -221,7 +224,7 @@ export async function runSalesAgent(channel,policy,text,{context='',history=[],m
     'reply trả lời tự nhiên, ngắn, theo đúng dữ liệu shop. Nếu hỏi giá hoặc tồn kho, dùng chính xác biến {{price}} hoặc {{stock}} và chọn SKU trong danh mục. Không suy đoán size, giá, tồn kho hay cam kết giao hàng.',
     'Nếu một mã duy nhất trong caption hoặc ảnh được đối chiếu và khách nói về mẫu của bài, dùng mã đó. Với câu hỏi giá, chọn reply và dùng {{price}} ngay khi đã có đúng mã. Không sao chép số tiền thấy trong hướng dẫn hoặc lịch sử.',
     'productContext gợi ý sản phẩm từ bình luận, caption và ảnh đã đối chiếu. Ưu tiên sản phẩm khách nêu rõ. Nếu mã khách hỏi không có, có nhiều mẫu và chưa rõ mẫu nào, hoặc không có căn cứ, tự viết một câu hỏi làm rõ. Không đoán mã hoặc giá. Hãy trả lời theo ý khách dù cách họ diễn đạt khác các mẫu thông thường.',
-    'photos chỉ dùng trong Messenger khi khách muốn xem bộ ảnh hoặc ảnh chi tiết của một mẫu rõ ràng và catalog báo detail_count=3. Chọn đúng SKU và viết một câu dẫn ngắn. Khi khách bình luận xin ảnh, nhắn riêng để khách phản hồi trước khi gửi bộ ảnh. Khi thiếu ảnh hoặc chưa rõ mẫu, trả lời hỏi lại hoặc chuyển shop.',
+    'photos chỉ dùng trong Messenger khi khách muốn xem bộ ảnh hoặc ảnh chi tiết của một mẫu rõ ràng có trong danh mục. Dùng ảnh chính nếu không có bộ ba ảnh chi tiết. Chọn đúng SKU và viết một câu dẫn ngắn. Khi khách bình luận xin ảnh, nhắn riêng để khách phản hồi trước khi gửi bộ ảnh. Khi thiếu ảnh hoặc chưa rõ mẫu, trả lời hỏi lại hoặc chuyển shop.',
     'buy chỉ khi khách hiện tại nói rõ muốn mua một sản phẩm xác định. Nếu khách muốn mua nhiều mẫu giao chung, điền items gồm {sku,quantity} cho từng mẫu. Dùng lịch sử để hiểu tên rút gọn như một áo và một chai nước hoa khi đã tư vấn đúng hai mẫu. Giữ size khách yêu cầu, hệ thống sẽ chuyển shop xác minh size trước khi tạo đơn. Với một mã, dùng sku và quantity. Hỏi lại khi thiếu mẫu hoặc số lượng. Nếu khách muốn tách đơn hoặc giao nhiều địa chỉ, trả lời để xử lý từng đơn lần lượt và không gom các món. Không xác nhận, thanh toán hay thông báo đã tạo đơn.',
     policy.unifiedAgent&&type==='comment'
       ?'Với bình luận, trả route=both và intent=product khi khách hỏi giá, size, còn hàng, ảnh, thông tin sản phẩm hoặc muốn mua. Đây là quy tắc ưu tiên kể cả khi handbook cũ nói chỉ chọn một kênh. Trường reply là tin nhắn riêng mở đầu, không viết nội dung công khai. Nếu rõ mẫu, giới thiệu ngắn và trả lời đúng điều khách hỏi, sau đó đặt một câu hỏi để tư vấn tiếp. Nếu chưa rõ mẫu thì hỏi thêm. Route public cho câu hỏi chung và private cho vấn đề riêng ngoài sản phẩm. Khen, tag hay emoji thì ignore. Không chọn buy hoặc photos từ bình luận.'
@@ -341,7 +344,7 @@ export async function runSalesAgent(channel,policy,text,{context='',history=[],m
     const unknownSku=!current.length&&/\b[a-z]{2,}\d{2,}\b/.test(input);
     const identified=product&&!unknownSku&&(current.length?current.length===1&&current[0]===product:
       named(words(query),product)||products.length===1);
-    if(type!=='message'||product?.detail_count!==3||!identified)return handoff('Chưa xác định được bộ ảnh để gửi.');
+    if(type!=='message'||!identified)return handoff('Chưa xác định được bộ ảnh để gửi.');
   }else if(result.action!=='reply'){
     if(result.action==='handoff')return handoff(referenced.length
       ?'AI agent chuyển shop xử lý dù đã nhận diện được mã trong ngữ cảnh.'
