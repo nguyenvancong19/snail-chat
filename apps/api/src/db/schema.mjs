@@ -1,3 +1,4 @@
+import {amendmentSchema} from './migrations/026-amendments.mjs';
 export const schema = `
   CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL,
@@ -345,4 +346,5 @@ CREATE TABLE IF NOT EXISTS meta_choices (
   );
   CREATE INDEX IF NOT EXISTS messenger_photo_expiry ON messenger_photo_cache(expires);
   CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+  ${amendmentSchema}
 `;

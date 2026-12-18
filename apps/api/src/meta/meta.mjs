@@ -1,3 +1,4 @@
+import {changeMessage,receiveDecision,outstanding} from '../orders/amendments.mjs';
 import {preparePhotos,deliverPhotos} from './catalog-upload.mjs';
 import {photoPlan} from '../ai/product-photos.mjs';
 import {cancelBatch,takePending,enqueueBatch,readBatch,wantsPerson,conciseReply} from '../ai/message-batch.mjs';
@@ -477,7 +478,10 @@ async function storeMessage(c,event) {
       const enabled=await get(`SELECT order_templates,order_cases FROM channels WHERE id=$1 AND orders_enabled AND page_purpose='sales'
         AND message_bot_mode='rules' AND message_bot_policy IS NOT DISTINCT FROM $2::jsonb FOR SHARE`,c.id,c.message_bot_policy);
       const currentPlan=await shopFeatures(c.shop_id);
-      const reply=enabled&&currentPlan?.order_management&&automationAllowed(currentPlan,created)&&await orderReply(c.id,sender,text,checkoutTemplates(c.message_bot_policy,enabled.order_templates),c.message_bot_policy.unifiedAgent?[]:enabled.order_cases,staffReviewedDraft?{...checkoutCommand,forceVerification:true}:checkoutCommand||null);
+      const reply=enabled&&currentPlan?.order_management&&automationAllowed(currentPlan,created)&&(
+        checkoutCommand?.kind==='amendment'?await receiveDecision(c.id,sender,checkoutCommand):
+        checkoutCommand?.kind==='confirm'&&await outstanding(c.id,checkoutCommand.code,'draft')?'Đơn đang có đề nghị sửa. Bạn đồng ý hoặc bỏ sửa trước khi chốt nhé.':
+        await orderReply(c.id,sender,text,checkoutTemplates(c.message_bot_policy,enabled.order_templates),c.message_bot_policy.unifiedAgent?[]:enabled.order_cases,staffReviewedDraft?{...checkoutCommand,forceVerification:true}:checkoutCommand||null));
       if(reply){
         await run(`UPDATE inbox_messages SET status='queued',reply=$2,automatic=1,automatic_ack=1,
           bot_category=$4,order_auto=TRUE,sales_sku=$3 WHERE id=$1`,item.id,reply,checkoutCommand?.sku??null,
@@ -1135,7 +1139,20 @@ export async function replyTick(messaging=false) {
         try{
           const plan=await shopFeatures(c.shop_id);
           if(!automationAllowed(plan,item.created))return finish('review',automationPauseNote(plan));
-          const tracking=c.page_purpose==='sales'&&plan.order_management&&await shipmentCustomerReply(c.id,item.sender_id,item.text,history);
+          let amendment;
+          if(c.page_purpose==='sales'&&plan.order_management&&c.orders_enabled&&policy.agentMode==='auto'&&
+             /(?:thêm|them|bổ sung|bo sung|gộp|gop|riêng|rieng|tách đơn|tach don|bỏ|bo |bớt|bot |đổi|doi |sửa đơn|sua don|tăng lên|tang len|giảm còn|giam con)/iu.test(item.text)){
+            try{
+              amendment=await transaction(async()=>{
+                const guard=await get('SELECT last_inbound,agent_resume_at FROM messenger_contacts WHERE channel_id=$1 AND sender_id=$2 FOR UPDATE',c.id,item.sender_id);
+                if(!guard||guard.last_inbound>item.created||!agentCanAnswer(item.created,guard.agent_resume_at)||await manuallyAnswered(item))return null;
+                const live=await get("SELECT order_templates FROM channels WHERE id=$1 AND orders_enabled AND page_purpose='sales' AND message_bot_policy=$2::jsonb FOR SHARE",c.id,JSON.stringify(policy));
+                if(!live)return null;
+                return changeMessage(c,item.sender_id,item.text,line=>orderReply(c.id,item.sender_id,item.text,checkoutTemplates(policy,live.order_templates),[],{kind:'buy',items:[line]}));
+              });
+            }catch(e){if(!(e instanceof AppError)||e.status>=500)throw e;amendment=e.message;}
+          }
+          const tracking=amendment||c.page_purpose==='sales'&&plan.order_management&&await shipmentCustomerReply(c.id,item.sender_id,item.text,history);
           result=tracking?{action:'reply',reply:tracking}:
             await runSalesAgent(c,policy,item.text,{...prompt,recentReplies,customerName:c.message_personalize?await messengerName(c,item.sender_id):''});
           if(!await currentMemory())return finish('review','Bộ nhớ vừa thay đổi.');

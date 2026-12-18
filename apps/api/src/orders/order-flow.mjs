@@ -11,6 +11,8 @@ const orderCode=()=>randomBytes(8).toString('hex').toUpperCase();
 export function orderCommand(text) {
   const value=text.trim();
   const command=value.normalize('NFC');
+  const decision=/^(đồng ý|dong y|bỏ sửa|bo sua)\s+([a-f0-9]{16})$/iu.exec(command);
+  if(decision)return {kind:'amendment',token:decision[2].toUpperCase(),decision:/^(đ|d)/iu.test(decision[1])?'accept':'reject'};
   const sized=/^(?:mua|đặt hàng|dat hang)\s+([a-z0-9_-]{1,50})\s+(?:size|sz)\s+([a-z0-9.–-]{1,16})(?:\s+x\s*(\d{1,2}))?$/iu.exec(command);
   if(sized)return {kind:'buy',items:[{sku:sized[1].toUpperCase(),size:sized[2],quantity:Number(sized[3]??1)}]};
   const multi=/^(?:mua|đặt hàng|dat hang)\s+([\s\S]*,[\s\S]*)$/iu.exec(command);

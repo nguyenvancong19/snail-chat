@@ -1,3 +1,4 @@
+import {listChanges,decide,propose,defaults,outstanding} from './amendments.mjs';
 import {checkLine,sizeKey} from '../catalog/inventory.mjs';
 import {policyOf,quote} from './freight.mjs';
 import { displayWorkActor, recordWorkEvent, workActor } from '../shops/work-activity.mjs';
@@ -33,6 +34,33 @@ const transitions = {new:['packing','cancelled'],packing:['shipping','cancelled'
 
 @Controller('api/orders')
 export class OrdersController {
+  @Get('changes')
+  async changes(@Req() req:AppRequest,@Res() res:Response,@Query('channel') id:string){
+    const {channel}=await readOrders(req.actor,string(id,50,{required:true}),'order:manage');
+    return json(res,200,await listChanges(channel.id));
+  }
+  @Post('changes')
+  async change(@Req() req:AppRequest,@Res() res:Response){
+    const b=await jsonBody(req);
+    const {channel}=await readOrders(req.actor,string(b.channel,50,{required:true}),'order:manage');
+    const action=choicesOf(b.action,['settings','propose','approve','reject']);
+    if(action==='settings'){
+      ownerOnly(req.actor);
+      const settings=Object.fromEntries(Object.keys(defaults).map(k=>[k,b.settings?.[k]]));
+      ensure(Object.values(settings).every(v=>typeof v==='boolean'),400,'Kiểm tra cấu hình.');
+      await run('UPDATE channels SET amendment_settings=$2 WHERE id=$1',channel.id,JSON.stringify(settings));
+      return json(res,200,{message:'Đã lưu quyền sửa đơn.'});
+    }
+    ensure(channel.page_purpose==='sales',409,'Kênh đã tắt bán hàng.');
+    if(action==='propose'){
+      const out=await propose(channel.id,choicesOf(b.kind,['draft','pending','order']),string(b.code,16,{required:true}),b.items,
+        String(req.actor.id),null,string(b.version,64,{required:true}));
+      return json(res,200,out);
+    }
+    ownerOnly(req.actor);
+    return json(res,200,{message:await decide(channel.id,string(b.token,16,{required:true}),action)});
+  }
+
   @Get()
   async list(@Req() req: AppRequest, @Res() res: Response, @Query('channel') id: string,
     @Query('day') rawDay?: string, @Query('archived') archived?: string, @Query('status') rawStatus?: string, @Query('before') rawBefore?: string, @Query('code') rawCode?: string, @Query('page') rawPage?: string) {
@@ -250,6 +278,7 @@ export class OrdersController {
         await run("UPDATE order_verifications SET status='rejected' WHERE channel_id=$1 AND code=$2",channel.id,code);
         return;
       }
+      ensure(!await outstanding(channel.id,code,'pending'),409,'Đơn đang chờ khách xác nhận thay đổi.');
       const cart=orderItems(pending);
       ensure(!cart.some((line)=>line.size&&!line.stock_checked&&!line.variant_reviewed)||body.sizeVerified===true,400,
         'Kiểm tra tồn kho của size đã chọn trước khi duyệt đơn.');

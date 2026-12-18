@@ -1,0 +1,12 @@
+.sc-changes .change-line{display:grid;grid-template-columns:minmax(0,1fr) 122px 106px auto;align-items:end;gap:12px}
+.sc-changes .change-line button{min-height:44px}
+.sc-changes :is(details,article){border:1px solid var(--line);border-radius:12px;padding:14px;display:grid;gap:10px}
+.sc-changes summary{cursor:pointer;font-weight:600;padding:6px 0}
+.sc-changes .notice{white-space:pre-line;overflow-wrap:anywhere}
+.sc-changes .toolbar{flex-wrap:wrap;gap:10px}
+.sc-changes fieldset{margin-top:16px}
+@container (max-width:620px){
+ .sc-changes .change-line{grid-template-columns:1fr 1fr auto}
+ .sc-changes .change-line>:first-child{grid-column:1/-1}
+ .sc-changes .toolbar button{flex:auto;min-height:44px}
+}

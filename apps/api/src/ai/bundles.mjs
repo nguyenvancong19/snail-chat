@@ -190,7 +190,17 @@ function selectionTurn(text,products,previous,history){
  const affirm=/^(?:da|vang|ok|dung|dung vay|dung roi|chinh xac)(?: a)?$/;
  const wants=/^(?:(?:da|vang|ok|dung vay|dung roi) )?(?:(?:toi|minh|em|anh|chi) )?(?:(?:muon|chi) )*(?:lay|chot|mua|dat hang)(?: cho (?:toi|em|anh|chi|minh))? (?:(\d{1,2}|mot|hai|ba|bon|nam|sau|bay|tam|chin|muoi) )?(?:cai|mon|san pham|mau|sp|bo|set|combo|gio hang)(?: nay| do| tren| vua roi| kia)?(?: thoi| nhe| nha| a)*$/;
  const rest=labels.filter(t=>!affirm.test(t));
- const purchase=rest.length===1&&wants.exec(rest[0]);
+ // Parse the entire customer turn before treating numeric rows as product lines.
+ const utterance=rest.join(' ').trim();
+ const purchase=wants.exec(utterance);
+ const commit=/^(?:(?:toi|em|anh|chi|minh) )?chot(?: (?:giup|cho) (?:toi|em|anh|chi|minh))?(?: nhe| nha| a)?$/;
+ if(selectedCart(previous)&&commit.test(utterance)&&!/[?？]/.test(text))
+  return checkoutSelection(previous,products);
+ if(rest.length===1&&itemCount.test(utterance)&&selectedCart(previous)){
+  const n=Number(itemCount.exec(utterance)[1]);
+  const units=selectedCart(previous).reduce((sum,l)=>sum+l.quantity,0);
+  return {...cartNotice(n===units?'Mình muốn đặt '+n+' món vừa báo giá luôn ạ?':'Giỏ đang có '+units+' món. Mình muốn thay đổi món nào ạ?'),cartState:previous};
+ }
  if(purchase&&!/[?？]/.test(text)&&(purchase[1]||selectedCart(previous))){
   const count=purchase[1]?countValue(purchase[1]):undefined;
   if(previous?.pendingChoice&&Date.now()-previous.pendingChoice.at>1800000)return cartNotice('Danh sách cũ đã hết hạn. Mình chọn lại mẫu nào ạ?');
@@ -249,6 +259,10 @@ function listedCart(text,products,previous,quoteOnly=false,resolveChoices=true){
     row=row.slice(row.search(/\d/));
     explicit=true;
    }
+  }
+  if(itemCount.test(line)){
+    counts.push(Number(itemCount.exec(line)[1]));
+    continue;
   }
   if(/^\d+\s/.test(row))parts.push(row);
   else if(!/^(?:shop oi|da|ok|nhe|cam on shop)$/.test(line))other.push(line);

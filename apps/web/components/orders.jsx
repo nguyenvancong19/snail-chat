@@ -1,5 +1,6 @@
 'use client';
 
+import {OrderChanges} from './order-changes.jsx';
 import {FreightPanel,FreightInfo} from './freight.jsx';
 import { ListPagination } from './list-pagination.jsx';
 
@@ -85,6 +86,7 @@ function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, a
   const [page,setPage]=useState(1),[revision,setRevision]=useState(0),[error,setError]=useState('');
   const [archived,setArchived]=useState(activityTarget?.kind==='orders'&&activityTarget.archived===true),[createOpen,setCreateOpen]=useState(false),[action,setAction]=useState(null);
   const [feedback,setFeedback]=useState(null),[day,setDay]=useState('');
+  const [changeCode,setChangeCode]=useState('');
   const [panel,setPanel]=useState(owner&&activityTarget?.kind==='verification'?'buyers':null),[detail,setDetail]=useState(null);
   const focusWorkOrder=useRef(activityTarget?.kind==='orders'&&activityTarget?.openDetail===true);
   useEffect(()=>{
@@ -164,7 +166,11 @@ function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, a
     {channel.purpose!=='sales'&&<p className="notice" role="status">
       {copy("Page đã ngừng bán hàng. Bạn vẫn có thể xem các đơn đã tạo theo quyền được cấp.")}
     </p>}
-    {owner&&<div className="toolbar order-tools" aria-label={copy("Thiết lập đơn hàng")}>
+    {channel.purpose==='sales'&&<div className="toolbar">
+      <Button aria-expanded={panel==='changes'} onClick={()=>{setChangeCode('');setPanel(panel==='changes'?null:'changes')}}>Thay đổi đơn hàng</Button>
+    </div>}
+    {panel==='changes'&&<div id="order-changes"><OrderChanges key={changeCode} channel={channel.id} initial={changeCode} owner={owner} refresh={()=>setRevision(n=>n+1)}/></div>}
+    {owner&&<div className="toolbar order-tools"  aria-label={copy("Thiết lập đơn hàng")}>
       {channel.purpose==='sales'&&<>
         {checkoutEnabled&&<Button aria-expanded={panel==='bot'} onClick={()=>setPanel(panel==='bot'?null:'bot')}>{copy("Chốt đơn tự động")}</Button>}
         <Button aria-expanded={panel==='buyers'} onClick={()=>setPanel(panel==='buyers'?null:'buyers')}>{copy("Khách chờ xác minh")} {pendingVerifications>0&&<span className="work-count">{pendingVerifications}</span>}</Button>
@@ -280,6 +286,7 @@ function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, a
               {owner&&<td className="order-table-actions"><div className="order-row-actions">
                 {!archived&&canPrint(order)&&<Button onClick={()=>setPrintOrders([order])}>{t('printLabel')}</Button>}
                 <OrderMenu code={order.code}>
+                  {!archived&&channel.purpose==='sales'&&['new','packing'].includes(order.status)&&<Button onClick={()=>{setChangeCode(order.code);setPanel('changes');requestAnimationFrame(()=>document.getElementById('order-changes')?.scrollIntoView({block:'start'}))}}>Chỉnh sửa đơn hàng</Button>}
                   {archived?<Button onClick={()=>setAction({order,kind:'restore'})}>{copy("Khôi phục")}</Button>:<>
                   {order.freight_state==='ready'&&['new','packing'].includes(order.status)&&<Button onClick={async()=>{
                     if(!window.confirm('Gửi đơn '+order.code+' sang '+order.freight.carrier.toUpperCase()+' với COD '+money(order.freight.cod)+'?'))return;
