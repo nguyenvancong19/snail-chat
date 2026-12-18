@@ -460,5 +460,5 @@ export async function advise({text,history=[],products,previous,guide='',infer})
    end='Nếu thêm '+extra.name+' ('+extra.sku+') vào phương án 1, tổng là '+money(total(lines)+extra.price)+'. Bạn có muốn xem thêm không ạ?';state.offered=true;
   }
  }
- return reply([intro,...blocks,'Chưa gồm phí giao hàng. '+end].join('\n\n'),state);
+ return {...reply([intro,...blocks,'Chưa gồm phí giao hàng. '+end].join('\n\n'),state),recommendation:!follow};
 }

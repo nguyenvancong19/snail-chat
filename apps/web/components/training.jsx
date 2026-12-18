@@ -120,6 +120,10 @@ export function Training({channel,files,applied,legacy}){
     </div>}
     <div className="tr-row tr-progress"><small>* Cần điền. Với mục còn lại, chọn “Chưa áp dụng” nếu chưa có thông tin. Agent sẽ không dùng mục đó.</small>
       <strong>{group.fields.length-left.length}/{group.fields.length} mục</strong></div>
+    {group.lesson&&<details className="tr-bundles" key={group.id}>
+     <summary>Kỹ năng Agent sẽ học ở bước này</summary>
+     <p>{group.lesson}</p>
+    </details>}
     {group.id==='sales'&&<details className="tr-bundles" key={form.comboMode==='Tắt'?'off':'on'} open={left.some(x=>x.key.startsWith('combo'))||undefined}>
      <summary>Tư vấn theo ngân sách · {form.comboMode||'Thiết lập'}{form.comboMode!=='Tắt'&&' · Tối đa '+form.comboLimit+' phương án'}</summary>
      <p>Giá và tình trạng còn hàng lấy từ Danh mục của kênh. Tổng tiền chưa gồm phí giao hàng. Tạo lại hướng dẫn và áp dụng để lưu thay đổi.</p>
@@ -187,6 +191,10 @@ export function Training({channel,files,applied,legacy}){
      <div className="tr-pane">
       <h3>Trò chuyện thử</h3>
       <small>Dùng danh mục thật và tối đa 8 lượt thử gần nhất. Không đọc lịch sử khách, gửi tin hoặc tạo đơn. Chỉ nhập dữ liệu giả.</small>
+      {sales&&<div className="tr-row" role="group" aria-label="Chọn tình huống để thử">
+       {['Tôi muốn mua hàng','Tôi chỉ lấy những món vừa chọn','Tính tổng giúp mình','Mình đổi size được không?'].map(sample=>
+        <Button key={sample} disabled={!!busy||!!text.trim()} onClick={()=>write(sample)}>{sample}</Button>)}
+      </div>}
       {turns.map((t,i)=><div className="tr-test" key={i}><p>{t.text}</p><p>{t.reply}</p></div>)}
       <input className="tr-input" aria-label="Tin nhắn thử" placeholder={sales?'Mẫu này còn hàng không?':'Page có nội dung nào mới?'} value={text} maxLength={600} onChange={e=>write(e.target.value)}
         onKeyDown={e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing&&!e.repeat&&text.trim()){e.preventDefault();act('test',{text,history:turns});}}}/>

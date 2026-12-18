@@ -1,3 +1,4 @@
+import {lessons} from './dialogue.mjs';
 import {trainingIssue,trainingSkip,industryOptions} from '@reeldesk/bot-rules';
 import {ensure,string} from '../http/validation.mjs';
 
@@ -68,7 +69,7 @@ export const groups=[
 ];
 export function sections(sales){
  return groups.filter(([id])=>sales||!['sales','support'].includes(id)).map(([id,title,slug,fields,rules])=>({
-  id,title,filename:String(groups.findIndex(g=>g[0]===id)+1).padStart(2,'0')+'-'+slug+'.md',
+  id,title,lesson:sales?lessons[id]:undefined,filename:String(groups.findIndex(g=>g[0]===id)+1).padStart(2,'0')+'-'+slug+'.md',
   fields:!sales&&id==='policy'?fields.slice(-1):!sales&&id==='general'?fields.map(f=>f[0]==='industry'?[f[0],f[1],industryOptions(false),true]:f[0]==='goal'?[f[0],f[1],f[2].filter(x=>!x.includes('sản phẩm')),true]:f):fields.map(f=>f[0]==='industry'?[f[0],f[1],industryOptions(sales),true]:f),rules
  }));
 }
@@ -96,6 +97,7 @@ export function renderGuide(group,form,plan){
   ids.every(n=>Number.isInteger(n)&&n>=0&&n<rules.length),502,'AI trả hướng dẫn không hợp lệ. Hãy tạo lại.');
  const lines=fields.filter(([k])=>form[k]&&form[k]!==trainingSkip).map(([k,label])=>'- '+label+': '+form[k]);
  const content=['# '+title,guard[id], 'Chỉ hỏi phần còn thiếu trong hội thoại và bộ nhớ được phép dùng.','## Thông tin đã xác nhận',...lines,
+ ...(group.lesson?['## Kỹ năng hội thoại',group.lesson]:[]),
  '## Cách xử lý',...ids.map(n=>'- '+rules[n])].join('\n');
  return {filename,purpose:id,content};
 }

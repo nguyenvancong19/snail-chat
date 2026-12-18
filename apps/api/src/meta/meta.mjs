@@ -1137,7 +1137,7 @@ export async function replyTick(messaging=false) {
           if(!automationAllowed(plan,item.created))return finish('review',automationPauseNote(plan));
           const tracking=c.page_purpose==='sales'&&plan.order_management&&await shipmentCustomerReply(c.id,item.sender_id,item.text,history);
           result=tracking?{action:'reply',reply:tracking}:
-            await runSalesAgent(c,policy,item.text,{...prompt,customerName:c.message_personalize?await messengerName(c,item.sender_id):''});
+            await runSalesAgent(c,policy,item.text,{...prompt,recentReplies,customerName:c.message_personalize?await messengerName(c,item.sender_id):''});
           if(!await currentMemory())return finish('review','Bộ nhớ vừa thay đổi.');
           if(!tracking&&!result?.bundle&&!result?.cartNotice&&result?.action==='reply'&&recentReplies.length){
             result.reply=conciseReply(result.reply,recentReplies,item.text,result.shopAddress);
