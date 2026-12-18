@@ -87,7 +87,7 @@ const guard={
  sales:'Chỉ lấy sản phẩm, giá và tồn kho từ danh mục hiện tại. Không suy đoán biến thể. Chỉ tiếp nhận đơn theo chức năng được bật, không tự xác nhận đơn.',
  policy:'Không suy đoán chính sách còn thiếu. Chuyển nhân viên nếu chưa rõ điều kiện áp dụng.',
  support:'Chỉ dùng chính sách đã công bố. Không tự xác nhận kết quả xử lý hoặc trạng thái đơn.',
- tone:'Ví dụ chỉ minh họa văn phong, không dùng làm dữ kiện kinh doanh.'
+ tone:'Nếu khách chỉ chào hoặc gọi shop, đáp lời ngắn gọn và hỏi khách cần hỗ trợ gì. Không tự nhắc giá, sản phẩm hay đơn cũ. Nếu cùng lượt có câu hỏi, trả lời câu hỏi đó. Ví dụ chỉ minh họa văn phong, không dùng làm dữ kiện kinh doanh.'
 };
 export function renderGuide(group,form,plan){
  const {id,filename,title,fields,rules}=group;

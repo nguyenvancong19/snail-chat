@@ -123,6 +123,13 @@ function relevantExcerpt(content,terms,limit){
   return excerpts.sort((a,b)=>a.index-b.index).map(part=>part.value).join('\n');
 }
 
+// A greeting must cover the whole turn. Never drop a follow-up in the same batch.
+function greetingOnly(message){
+  if(typeof message!=='string'||message.length>120||/[\d|]/u.test(message))return false;
+  const key=words(message);
+  return /^(?:(?:da |em )?(?:(?:xin )?chao|hello+|hi+|alo+|he lo)(?: shop)?(?: oi+)?|(?:da )?(?:shop|ad|admin|ban) oi+|shop co do khong)(?: a+)?$/.test(key);
+}
+
 export async function runSalesAgent(channel,policy,text,{context='',history=[],memory,bundle,batchMessages,avoidRepeat=true,previewDocuments,customerName='',type='message',resolvePhoto}={}){
   const salesPage=channel.page_purpose==='sales';
   const comment=policy.unifiedAgent&&type==='comment';
@@ -143,6 +150,10 @@ export async function runSalesAgent(channel,policy,text,{context='',history=[],m
     .filter(({purpose})=>salesPage||!['sales','support'].includes(purpose)):[];
   const handbook=documents.some(({purpose})=>purpose==='general')?'':policy.agentMarkdown??'';
   if(!handbook&&!documents.length)return handoff('Chưa có hướng dẫn cho AI agent.');
+  const turn=batchMessages?.length&&text===batchMessages.join('\n')?batchMessages:[text,...(batchMessages??[])];
+  if(type==='message'&&salesPage&&turn.every(greetingOnly)){
+    return {action:'reply',route:'private',reply:'Dạ, shop đây ạ. Mình cần shop hỗ trợ gì ạ?'};
+  }
   const shipping=salesPage?channel.shipping_policy:null;
   if(salesPage&&type==='message'){
     if(shipping&&/\b(?:ship|freeship|phi giao|cuoc giao|phi van chuyen)\b/.test(normalized)&&!/combo|chot|dat hang|tra cuu|don hang cua/.test(normalized)){
@@ -249,7 +260,7 @@ export async function runSalesAgent(channel,policy,text,{context='',history=[],m
       const personal=customerName?' Có thể dùng {{customer_name}} khi cần xưng hô. Không tự đoán tên hoặc giới tính.':'';
       return await completeJson({...config,shopId:channel.shop_id},prompt+personal+
         (batchMessages?.length>1?' batchMessages là các tin khách trong cùng một lượt theo thứ tự thời gian. Hãy đọc tất cả, xử lý mọi câu hỏi trong một phản hồi ngắn, dùng ý sửa sau cùng nếu mâu thuẫn. Không mua nếu khách đổi ý hoặc chưa rõ sản phẩm.':'')+
-        (avoidRepeat&&type==='message'?' Đọc các câu Page vừa trả lời. Không chào lại, không lặp địa chỉ, liên hệ, chính sách hay câu hỏi đã trả lời trừ khi khách hỏi lại. Không tự thêm câu hỏi kết thúc. Khi khách chỉ hỏi giờ mở cửa, chỉ nêu giờ, không nhắc lại địa chỉ.':'')+
+        (avoidRepeat&&type==='message'?' Ưu tiên yêu cầu trong lượt hiện tại. Không tự nhắc giá, giỏ hàng hoặc đơn cũ khi khách chưa hỏi. Nếu khách vừa chào vừa hỏi, trả lời thẳng câu hỏi. Đọc các câu Page vừa trả lời, không lặp địa chỉ, liên hệ, chính sách hay câu hỏi đã trả lời trừ khi khách hỏi lại. Không tự thêm câu hỏi kết thúc. Khi khách chỉ hỏi giờ mở cửa, chỉ nêu giờ, không nhắc lại địa chỉ.':'')+
         ' Chỉ dùng catalog hiện tại cho giá, tồn và biến thể. Không dùng số liệu từ ví dụ, tài liệu hay bộ nhớ để thay thế catalog. Không suy diễn chính sách. Dùng {{shipping}} cho phí giao, {{free}} cho điều kiện miễn phí, {{refund}} cho hoàn tiền, {{returns}} cho đổi trả, {{warranty}} cho bảo hành. Chuyển người thật khi thiếu dữ kiện.'+(memory?' '+memoryInstruction:''),input,650);
     }
     catch(error){if(!clearProductQuestion)throw error;return null;}
@@ -352,8 +363,8 @@ export async function runSalesAgent(channel,policy,text,{context='',history=[],m
     });
   }
   // Money and availability are rendered from the catalog, independently of model output.
-  if(/\d\s*(?:đ|₫|vnd|vnđ|k\b|nghìn|triệu|tr\b)(?![\p{L}\d])|\d[.,]\d{3}/iu.test(reply)||
-    /(?:đã (?:lên|tạo|xác nhận|chốt) đơn|đơn .*thành công)/iu.test(reply))return handoff('Câu trả lời có giá chưa khớp danh mục hoặc thông báo đơn chưa được xác nhận.');
+  if(/\d\s*(?:tr|triệu)\d{1,3}(?![\p{L}\d])|\d\s*(?:đ|₫|vnd|vnđ|k\b|nghìn|triệu|tr\b)(?![\p{L}\d])|\d[.,]\d{3}/iu.test(reply))return handoff('Agent đã soạn số tiền chưa xác minh được. Kiểm tra giá trong danh mục và tổng tiền trước khi trả lời.');
+  if(/(?:đã (?:lên|tạo|xác nhận|chốt) đơn|đơn .*thành công)/iu.test(reply))return handoff('Agent đã soạn thông báo chốt đơn khi chưa có xác nhận từ hệ thống. Kiểm tra trạng thái đơn trước khi trả lời.');
   if(/\{\{(?:price|stock)\}\}/.test(reply)){
     if(!product||productContext?.unknownSku)return handoff('Chưa tìm thấy mã để điền giá hoặc tồn kho trong danh mục của Page.');
     if(referenced.length&&!referenced.includes(product.sku))return handoff('Mã agent chọn không khớp sản phẩm trong bình luận hoặc bài đăng.');
