@@ -179,7 +179,7 @@ export async function runSalesAgent(channel,policy,text,{context='',history=[],m
       const fixed=['flat','tiers','free'].includes(shipping.mode);
       let suffix=fixed?sums.map((sum,i)=>{
         const q=feeFor(shipping,sum);
-        return 'PA '+(i+1)+' · Phí giao '+currency(q.fee)+' · Tổng '+currency(q.total);
+        return (offer.cartTotal?'':'PA '+(i+1)+' · ')+'Phí giao '+currency(q.fee)+' · Tổng '+currency(q.total);
       }).join('\n'):'Chưa gồm phí giao. '+feeHint(shipping);
       const gap=shipping.freeFrom-sums[0];
       if(fixed&&gap>0&&!state.stop&&!bundle?.offered&&!/khong them|khong mua them/.test(normalized)&&
