@@ -1155,7 +1155,7 @@ export async function replyTick(messaging=false) {
         if(result?.action==='buy'){
           const requested=result.items??[result];
           const review={items:requested.map(({sku,quantity,size})=>({sku,quantity,size}))};
-          if(policy.agentMode!=='auto'||!c.orders_enabled||c.page_purpose!=='sales'||!buyerIntent(item.text)){
+          if(policy.agentMode!=='auto'||!c.orders_enabled||c.page_purpose!=='sales'||(!buyerIntent(item.text)&&result.listedCart!==true)){
             return finish('review','Khách quan tâm đặt hàng. Shop kiểm tra sản phẩm và số lượng.',review);
           }
           const cleaned=requested.reduce((text,{sku})=>text.replace(new RegExp(sku,'giu'),' '),item.text);
