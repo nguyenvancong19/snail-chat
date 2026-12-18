@@ -15,16 +15,16 @@ function RecipientFields({order}){
   return <>
     <Field label={copy("Người nhận")}><input name="customer" defaultValue={order?.customer} required minLength={2} maxLength={100}/></Field>
     <Field label={copy("Số điện thoại")}><input name="phone" type="tel" defaultValue={order?.phone} required maxLength={30}/></Field>
-    <Field label={copy("Địa chỉ")}><textarea name="address" defaultValue={order?.address} required minLength={8} maxLength={350}/></Field>
+    <Field label={copy("Địa chỉ")}><textarea name="address" readOnly={!!order?.freight} defaultValue={order?.address} required minLength={8} maxLength={350}/></Field>
   </>;
 }
 
-export function CreateOrder({channel,ghn,close,complete}){
+export function CreateOrder({channel,ghn,policy,close,complete}){
   const {copy}=useDisplayLocale();
   const [code]=useState(()=>crypto.randomUUID().replaceAll('-','').slice(0,16).toUpperCase());
   return <Dialog title={copy("Tạo đơn hàng")} label={copy("Tạo đơn")} close={close} submit={async(form)=>{
     const data=Object.fromEntries(form);
-    await api('orders/create','POST',{...data,channel,code,quantity:Number(data.quantity),sendToGhn:form.has('sendToGhn')});
+    await api('orders/create','POST',{...data,paid:Number(data.paid||0),channel,code,quantity:Number(data.quantity),sendToGhn:form.has('sendToGhn')});
     complete('Đã tạo đơn '+code+'.');
   }}>
     <div className="form-grid">
@@ -33,7 +33,10 @@ export function CreateOrder({channel,ghn,close,complete}){
       <Field label={copy("Số lượng")}><input name="quantity" type="number" min={1} max={99} defaultValue={1} required/></Field>
     </div>
     <RecipientFields/>
-    {ghn&&<label className="check"><input name="sendToGhn" type="checkbox"/> {copy("Gửi sang GHN sau khi tạo đơn")}</label>}
+    {policy&&<><Field label="Đã nhận trước (đ)"><input name="paid" type="number" min={0} defaultValue={0}/></Field>
+      {policy.route==='buyer'&&<Field label="Hãng khách chọn"><select name="choice" required><option value="">Chọn hãng</option><option value="ghn">GHN</option><option value="ghtk">GHTK</option></select></Field>}
+      <p className="dim">Áp dụng phí của Page. {policy.auto?'Tạo vận đơn tự động.':'Shop xử lý vận đơn sau khi tạo.'} {policy.cod?'Thu hộ phần còn lại.':'Không thu hộ.'}</p></>}
+    {!policy&&ghn&&<label className="check"><input name="sendToGhn"  type="checkbox"/> {copy("Gửi sang GHN sau khi tạo đơn")}</label>}
   </Dialog>;
 }
 
@@ -79,7 +82,7 @@ export function OrderAction({order,action,channel,close,complete}){
         <Field label={copy("Quyền kiểm hàng")}><select name="inspection"><option value="">{copy("Giữ nguyên")}</option>
           <option value="KHONGCHOXEMHANG">{copy("Không xem hàng")}</option><option value="CHOXEMHANGKHONGTHU">{copy("Xem hàng, không thử")}</option>
           <option value="CHOTHUHANG">{copy("Xem và thử hàng")}</option></select></Field>
-        <Field label={copy("Bên trả phí vận chuyển")}><select name="payment"><option value="">{copy("Giữ nguyên")}</option>
+        <Field label={copy("Bên trả phí vận chuyển")}><select name="payment" disabled={!!order.freight}><option value="">{copy("Giữ nguyên")}</option>
           <option value="1">{copy("Shop trả")}</option><option value="2">{copy("Khách trả")}</option></select></Field>
         <div className="form-grid">
           {[['weight','Khối lượng (g)',19999],['length','Dài (cm)',200],['width','Rộng (cm)',200],['height','Cao (cm)',200]]
@@ -143,7 +146,7 @@ export function GhnOrderActions({order,open,includePrint=true}){
     <Button onClick={()=>open('sync')}>{copy("Đồng bộ GHN")}</Button>
     {!closed&&<>
       <Button onClick={()=>open('edit')}>{copy("Sửa thông tin giao hàng")}</Button>
-      <Button onClick={()=>open('cod')}>{copy("Đổi COD")}</Button>
+      {!order.freight&&<Button onClick={()=>open('cod')}>{copy("Đổi COD")}</Button>}
     </>}
     {['ready_to_pick','picking'].includes(state)&&<Button variant="danger" onClick={()=>open('cancel')}>{copy("Hủy vận đơn")}</Button>}
     {['storing','waiting_to_return'].includes(state)&&<Button onClick={()=>open('redeliver')}>{copy("Giao lại")}</Button>}

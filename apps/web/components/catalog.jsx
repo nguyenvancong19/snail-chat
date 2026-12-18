@@ -84,7 +84,7 @@ export function CatalogPage({ channel }) {
         </li>)}</ul>:<p>{copy("Tệp không còn sản phẩm trong danh mục.")}</p>}/>
       <section className="card bot-workspace-card"><h2>{copy("Danh mục sản phẩm")}</h2>
         <p className="dim">{copy("Mỗi Page lưu tối đa 12 tệp và 60 sản phẩm. Đặt tên cột ở hàng đầu tiên của trang tính đầu tiên. Mỗi mã sản phẩm chỉ được dùng một lần trên Page.")}{ai&&copy(" AI agent dùng các sản phẩm đã nhập vào danh mục của Page.")}</p>
-        <p><code>{catalogColumns.join(',')}</code></p>
+        <p><code>{catalogColumns.join(',')}</code></p><p className="dim">Có thể thêm bốn cột cuối theo thứ tự weight_g, length_cm, width_cm, height_cm.</p>
         <a className="button" download="danh-muc-san-pham.csv"
           href={'data:text/csv;charset=utf-8,'+encodeURIComponent('\uFEFF'+catalogColumns.join(',')+'\r\n')}>{copy("Tải CSV mẫu")}</a><p className="dim">{copy("Tồn hàng nhập 1 hoặc 0. Giá nhập số nguyên VNĐ.")}</p>
         <Button onClick={()=>setEdit({})} disabled={busy}>{copy("Thêm sản phẩm")}</Button>
@@ -105,7 +105,7 @@ export function CatalogPage({ channel }) {
     {edit&&<Dialog title={edit.remove?copy("Xóa sản phẩm"):copy("Sản phẩm")} close={()=>setEdit(null)}
       label={edit.remove?copy("Xóa"):copy("Lưu")} submit={async(form)=>{
         if(edit.remove)return write('products',{remove:edit.sku});
-        return write('products',{items:[{sku:edit.sku??form.get('sku'),name:form.get('name'),stock_revision:edit.stock_revision,inventory:form.get('inventory'),
+        return write('products',{items:[{sku:edit.sku??form.get('sku'),name:form.get('name'),parcel:['weight','length','width','height'].some(k=>form.get(k))?Object.fromEntries(['weight','length','width','height'].map(k=>[k,Number(form.get(k))])):null,stock_revision:edit.stock_revision,inventory:form.get('inventory'),
           price:Number(form.get('price')),in_stock:form.get('stock')==='1',image_url:form.get('image'),description:[form.get('group')?.trim()?'Nhóm: '+form.get('group').trim():'',form.get('related')?.trim()?'Mua kèm: '+form.get('related').trim():'',form.get('description')].filter(Boolean).join('\n'),
           detail_images:[1,2,3].map((i)=>String(form.get('detail-'+i)).trim()).filter(Boolean)}]});
       }}>
@@ -113,6 +113,9 @@ export function CatalogPage({ channel }) {
         <Field label={copy("Mã sản phẩm")}><input name="sku" required defaultValue={edit.sku} readOnly={!!edit.sku} maxLength={50}/></Field>
         <Field label={copy("Tên sản phẩm")}><input name="name" required defaultValue={edit.name} maxLength={140}/></Field>
         <Field label={copy("Giá bán (VNĐ)")}><input name="price" required type="number" min="0" step="1" defaultValue={edit.price}/></Field>
+        <details><summary>Thông số giao hàng cho một sản phẩm</summary><div className="form-grid">
+          {Object.entries({weight:'Khối lượng (g)',length:'Dài (cm)',width:'Rộng (cm)',height:'Cao (cm)'}).map(([k,l])=><Field key={k} label={l}><input type="number" name={k} defaultValue={edit.parcel?.[k]} min={1} max={k==='weight'?19999:200}/></Field>)}
+        </div><small>Điền cả bốn thông số hoặc để trống cả nhóm.</small></details>
         <Field label="Tồn khả dụng theo size"><input name="inventory" maxLength={600} required={!!edit.size_stock} placeholder="M = 5; L = 3; XL = 0" defaultValue={Object.entries(edit.size_stock??{}).map(([k,v])=>k+' = '+v).join('; ')}/>
           <small>Điền số lượng còn bán được. Hàng một cỡ dùng Freesize = 10. Đặt 0 cho size đã hết. Trạng thái sẽ tự cập nhật.</small></Field>
         {!edit.size_stock&&<Field label={copy("Tồn hàng")}><select name="stock" defaultValue={edit.in_stock===false?'0':'1'}><option value="1">{copy("Còn hàng")}</option><option value="0">{copy("Hết hàng")}</option></select></Field>}

@@ -329,5 +329,14 @@ CREATE TABLE IF NOT EXISTS meta_choices (
     item_id TEXT NOT NULL,
     PRIMARY KEY(user_id,kind,item_id)
   );
+  ALTER TABLE channels ADD COLUMN IF NOT EXISTS shipping_policy JSONB;
+  ALTER TABLE catalog_products ADD COLUMN IF NOT EXISTS parcel JSONB;
+  ALTER TABLE order_drafts ADD COLUMN IF NOT EXISTS freight JSONB;
+  ALTER TABLE order_verifications ADD COLUMN IF NOT EXISTS freight JSONB;
+  ALTER TABLE shop_orders ADD COLUMN IF NOT EXISTS freight JSONB;
+  ALTER TABLE shop_orders ADD COLUMN IF NOT EXISTS freight_state TEXT;
+  ALTER TABLE shop_orders ADD COLUMN IF NOT EXISTS freight_sync BIGINT;
+  CREATE INDEX IF NOT EXISTS ghtk_sync ON shop_orders(freight_sync) WHERE carrier='ghtk' AND freight IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS pending_shipping ON shop_orders(created) WHERE freight_state='queued';
   CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
 `;

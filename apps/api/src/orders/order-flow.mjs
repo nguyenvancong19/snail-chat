@@ -1,3 +1,4 @@
+import {quote,summary,feeHint} from './freight.mjs';
 import {checkLine,stockText} from '../catalog/inventory.mjs';
 import { randomBytes } from 'node:crypto';
 import { all, get, run } from '../db/store.mjs';
@@ -96,12 +97,12 @@ const lineSummary=(items)=>items.map(lineTitle).join('\n');
 export async function currentOrderItems(channelId,items,heldCode=null){
   // Acquire every product in the same order, in the caller's transaction.
   await get('SELECT id FROM channels WHERE id=$1 FOR SHARE',channelId);
-  const products=await all(`SELECT sku,name,price,in_stock,size_stock FROM catalog_products
+  const products=await all(`SELECT sku,name,price,in_stock,size_stock,parcel FROM catalog_products
     WHERE channel_id=$1 AND sku=ANY($2::text[]) ORDER BY sku FOR UPDATE`,channelId,items.map(({sku})=>sku));
   const held=heldCode?await all("SELECT sku,size,quantity FROM inventory_allocations WHERE channel_id=$1 AND code=$2 AND phase='held'",channelId,heldCode):[];
   return items.map((line)=>{
     const product=products.find(({sku})=>sku===line.sku);
-    const checked=checkLine(product,{...line,name:product?.name??line.name??line.sku,unit_price:product?.price??0});
+    const checked=checkLine(product,{...line,parcel:product?.parcel??null,name:product?.name??line.name??line.sku,unit_price:product?.price??0});
     if(product&&held.some(h=>h.sku===line.sku&&h.quantity===line.quantity&&h.size===checked.size)){
       checked.available=true;delete checked.stockIssue;
     }
@@ -119,6 +120,11 @@ async function priorDelivery(channelId,senderId,now){
     ORDER BY o.created DESC,o.code DESC LIMIT 1`,channelId,senderId,now);
 }
 async function deliveryPrompt(channelId,senderId,code,now,original){
+  const policy=(await get('SELECT shipping_policy FROM channels WHERE id=$1',channelId))?.shipping_policy;
+  if(policy){
+    original+='\n'+feeHint(policy)+' Địa chỉ gồm số nhà và đường, phường/xã, '+(['buyer','ghtk','cheapest'].includes(policy.route)?'quận/huyện, ':'')+'tỉnh/thành.';
+    if(policy.route==='buyer')return original+' Gửi theo mẫu Họ tên | Số điện thoại | Địa chỉ | GHN hoặc GHTK.';
+  }
   const previous=await priorDelivery(channelId,senderId,now);
   if(!previous)return original;
   return original+'\nNếu nhận hàng như đơn gần nhất (SĐT kết thúc bằng '+previous.phone.slice(-3)+'), chỉ cần gửi DÙNG LẠI '+code+'.';
@@ -137,14 +143,14 @@ async function startMultiOrder(channelId,senderId,items,now){
   if(items.some((l,i)=>l.quotedPrice!=null&&l.quotedPrice!==cart[i].unit_price))
     return 'Giá vừa thay đổi. Bạn yêu cầu shop báo lại bộ sản phẩm trước khi đặt nhé.';
   for(const line of cart)delete line.quotedPrice;
-  const previous=await get('SELECT * FROM order_drafts WHERE channel_id=$1 AND sender_id=$2 AND expires>$3 FOR UPDATE',
+  const previous=(await get('SELECT shipping_policy FROM channels WHERE id=$1',channelId))?.shipping_policy?null:await get('SELECT * FROM order_drafts WHERE channel_id=$1 AND sender_id=$2 AND expires>$3 FOR UPDATE',
     channelId,senderId,now);
   const code=orderCode();
   const [first]=cart;
   await run(`INSERT INTO order_drafts(channel_id,sender_id,code,sku,quantity,unit_price,expires,items,customer,phone,address)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(channel_id,sender_id) DO UPDATE SET
     code=excluded.code,sku=excluded.sku,quantity=excluded.quantity,unit_price=excluded.unit_price,
-    expires=excluded.expires,items=excluded.items,customer=excluded.customer,phone=excluded.phone,address=excluded.address`,
+    expires=excluded.expires,freight=NULL,items=excluded.items,customer=excluded.customer,phone=excluded.phone,address=excluded.address`,
   channelId,senderId,code,first.sku,first.quantity,first.unit_price,now+draftLifetime,JSON.stringify(cart),
   previous?.customer??null,previous?.phone??null,previous?.address??null);
   if(previous?.customer)return multiRecap(cart,code);
@@ -158,6 +164,8 @@ function multiRecap(items,code){
 }
 
 export async function createShopOrder(channelId,senderId,draft,product,now,automatic,enqueue=true,actor=null) {
+  const freight=draft.freight;
+  const state=freight?.carrier&&freight.carrier!=='manual'?(freight.policy.auto?'queued':'ready'):null;
   const result=await run(`WITH selling_page AS (
     SELECT page.id FROM channels page JOIN entitled_shop_channels entitlement ON entitlement.id=page.id
     JOIN shops shop ON shop.id=page.shop_id AND shop.status='ACTIVE'
@@ -170,13 +178,13 @@ export async function createShopOrder(channelId,senderId,draft,product,now,autom
     FOR SHARE OF page
   )
   INSERT INTO shop_orders(channel_id,code,sender_id,sku,product_name,quantity,unit_price,
-    customer,phone,address,status,created,updated,history,bot_created,ghn_config,ghn_shop,ghn_next,items,created_actor)
+    customer,phone,address,status,created,updated,history,bot_created,ghn_config,ghn_shop,ghn_next,items,created_actor,freight,freight_state)
     SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'new',$11::bigint,$11::bigint,$12,$13,c.auto_config,
       CASE WHEN c.auto_config IS NOT NULL THEN c.account_ref END,
-      CASE WHEN c.auto_config IS NOT NULL THEN $11::bigint END,$15::jsonb,$16::jsonb
+      CASE WHEN c.auto_config IS NOT NULL THEN $11::bigint END,$15::jsonb,$16::jsonb,$17::jsonb,$18
     FROM selling_page LEFT JOIN shop_carriers c ON c.channel_id=selling_page.id AND c.carrier='ghn' AND $14::boolean`,
     channelId,draft.code,senderId,product.sku,product.name,draft.quantity,product.price,
-    draft.customer,draft.phone,draft.address,now,JSON.stringify([{status:'new',at:now}]),automatic,enqueue,draft.items?.length?JSON.stringify(draft.items):null,actor?JSON.stringify(actor):null);
+    draft.customer,draft.phone,draft.address,now,JSON.stringify([{status:'new',at:now}]),automatic,enqueue&&!freight,draft.items?.length?JSON.stringify(draft.items):null,actor?JSON.stringify(actor):null,freight?JSON.stringify(freight):null,state);
   return result.changes===1;
 }
 function trackingQuestion(text){
@@ -270,7 +278,7 @@ export async function orderReply(channelId,senderId,text,templates,cases=[],comm
     await run(`INSERT INTO order_drafts(channel_id,sender_id,code,sku,quantity,unit_price,expires)
       VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(channel_id,sender_id) DO UPDATE SET
       code=excluded.code,sku=excluded.sku,quantity=excluded.quantity,unit_price=excluded.unit_price,
-      expires=excluded.expires,items=NULL,customer=NULL,phone=NULL,address=NULL`,
+      expires=excluded.expires,freight=NULL,items=NULL,customer=NULL,phone=NULL,address=NULL`,
       channelId,senderId,code,product.sku,command.quantity,product.price,now+draftLifetime);
     return deliveryPrompt(channelId,senderId,code,now,response);
   }
@@ -299,6 +307,12 @@ export async function orderReply(channelId,senderId,text,templates,cases=[],comm
   const [first]=items;
   const product={sku:first.sku,name:first.name,price:first.unit_price,in_stock:true};
   const updatedItems=multi?JSON.stringify(items):null;
+  const policy=(await get('SELECT shipping_policy FROM channels WHERE id=$1 FOR SHARE',channelId))?.shipping_policy;
+  const changedPrice=items.some((line,i)=>line.unit_price!==orderItems(draft)[i].unit_price);
+  const renew=command.kind==='confirm'&&draft.customer&&(policy||draft.freight)&&
+    (changedPrice||!draft.freight||JSON.stringify(draft.freight.policy)!==JSON.stringify(policy)||
+     (draft.freight.carrier!=='manual'&&Date.now()-draft.freight.at>600000));
+  if(renew)command={kind:'details',parts:[draft.customer,draft.phone,draft.address,...(policy?.route==='buyer'?[draft.freight?.carrier||'']:[])]};
   if(command.kind==='details'){
     if(command.reuse){
       if(command.reuse!==draft.code)return reply('invalidCode',{});
@@ -308,13 +322,20 @@ export async function orderReply(channelId,senderId,text,templates,cases=[],comm
     }
     const [customer,rawPhone,address]=command.parts;
     const phone=canonicalPhone(rawPhone);
-    if(command.parts.length!==3||customer.length<2||customer.length>100||!phone||
+    if((command.parts.length!==3&&!(policy?.route==='buyer'&&command.parts.length===4))||customer.length<2||customer.length>100||!phone||
       !address||address.length<8||address.length>350)return reply('invalidDetails',{});
     const code=orderCode();
-    const response=multi?multiRecap(items,code):recap(product,{...draft,code});
+    let freight=null;
+    try{freight=await quote(channelId,policy,items,address,command.parts[3]?.toLowerCase());}
+    catch(error){
+      await run('UPDATE order_drafts SET code=$3,customer=NULL,freight=NULL WHERE channel_id=$1 AND sender_id=$2',channelId,senderId,code);
+      return error.status===422?error.message:'Chưa xác minh được cước hoặc kiện hàng. Shop cần kiểm tra trước khi chốt.';
+    }
+    const response=freight?((renew?'Báo giá đã cập nhật. ':'')+'Đơn gồm:\n'+lineSummary(items)+'\n'+summary(freight)+'\nNếu đúng, gửi XÁC NHẬN '+code+'.'):
+      multi?multiRecap(items,code):recap(product,{...draft,code});
     if(!response)return null;
-    await run(`UPDATE order_drafts SET customer=$3,phone=$4,address=$5,unit_price=$6,expires=$7,code=$8,items=$9
-      WHERE channel_id=$1 AND sender_id=$2`,channelId,senderId,customer,phone,address,product.price,now+draftLifetime,code,updatedItems);
+    await run(`UPDATE order_drafts SET customer=$3,phone=$4,address=$5,unit_price=$6,expires=$7,code=$8,items=$9,freight=$10
+      WHERE channel_id=$1 AND sender_id=$2`,channelId,senderId,customer,phone,address,product.price,now+draftLifetime,code,updatedItems,freight?JSON.stringify(freight):null);
     return response;
   }
   if(!draft.customer)return reply('missingDetails',{});
@@ -337,9 +358,9 @@ export async function orderReply(channelId,senderId,text,templates,cases=[],comm
   if(canPlace){
     if(!await createShopOrder(channelId,senderId,{...draft,items:multi?items:null},product,now,true))return null;
   }else{
-    await run(`INSERT INTO order_verifications(channel_id,code,sender_id,sku,quantity,unit_price,customer,phone,address,confirmed_at,items,customer_check_required)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,channelId,draft.code,senderId,product.sku,draft.quantity,
-      product.price,draft.customer,phone,draft.address,now,updatedItems,!verified||!!command.forceVerification);
+    await run(`INSERT INTO order_verifications(channel_id,code,sender_id,sku,quantity,unit_price,customer,phone,address,confirmed_at,items,customer_check_required,freight)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,channelId,draft.code,senderId,product.sku,draft.quantity,
+      product.price,draft.customer,phone,draft.address,now,updatedItems,!verified||!!command.forceVerification,draft.freight?JSON.stringify(draft.freight):null);
   }
   await run('DELETE FROM order_drafts WHERE channel_id=$1 AND sender_id=$2',channelId,senderId);
   if(!canPlace&&items.some(l=>l.stock_checked))return (response||'Shop đã nhận xác nhận đơn '+draft.code+'.')+' Shop đang giữ hàng theo size đã chọn trong lúc chờ duyệt.';

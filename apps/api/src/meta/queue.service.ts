@@ -1,3 +1,4 @@
+import {dispatch,syncGhtk} from "../orders/freight.mjs";
 import { memoryTick } from '../ai/chat-memory.mjs';
 import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { activateScheduledPlans } from '../billing/plan-changes.mjs';
@@ -85,7 +86,7 @@ export class QueueService implements OnModuleInit, OnModuleDestroy {
     }, 2000);
     this.ghnTimer = setInterval(() => {
       if (this.ghnWork) return;
-      this.ghnWork = syncGhnOrders().catch((error) => {
+      this.ghnWork = Promise.all([syncGhnOrders(),dispatch(),syncGhtk()]).then(()=>{}).catch((error) => {
         console.error('GHN queue error:', error.code ?? error.name);
       }).finally(() => { this.ghnWork = undefined; });
     }, 2000);

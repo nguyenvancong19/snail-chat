@@ -48,7 +48,7 @@ function matchedLocation(items, value) {
   return aliases.length===1?aliases[0]:null;
 }
 
-export async function resolveGhnAddress(address, connection) {
+export async function resolveGhnAddress(address, connection, forFee=false) {
   const parts=address.split(',').map((value)=>value.trim());
   const provinceInput=parts.pop(),wardInput=parts.pop();
   ensure(parts.some(Boolean)&&wardInput&&provinceInput,422,
@@ -61,6 +61,7 @@ export async function resolveGhnAddress(address, connection) {
   const wards=await locations('v3/master-data/ward/all-by-province-id?limit=200&province_id='+province._id,connection);
   const ward=matchedLocation(wards,wardInput);
   ensure(ward,422,'Không tìm thấy phường/xã trong tỉnh/thành đã nhập theo danh mục GHN.');
+  if(forFee)return {id:ward._id};
   return {to_ward_name:ward.name,to_province_name:province.name,is_new_to_address:true};
 }
 

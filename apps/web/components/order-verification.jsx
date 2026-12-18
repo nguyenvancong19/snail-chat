@@ -160,6 +160,7 @@ export function BuyerVerification({ channel, refreshOrders }) {
       <p><strong>{review.item.customer}</strong> · {review.item.phone}<br/>{review.item.address}</p>
       <p>PSID {review.item.sender_id} {copy("· Mã")} {review.item.code}</p>
       <p>{orderLinesText(review.item)} · {(orderGoodsTotal(review.item)).toLocaleString('vi-VN')}{copy("đ")}</p>
+      {review.item.freight&&<p>Phí giao {review.item.freight.fee.toLocaleString('vi-VN')}đ · Tổng {review.item.freight.total.toLocaleString('vi-VN')}đ · COD {review.item.freight.cod.toLocaleString('vi-VN')}đ</p>}
       {review.action==='reject'&&review.item.stock_held&&<p>Từ chối sẽ trả số lượng đang giữ về đúng size trong kho.</p>}
       {review.action==='approve'&&review.item.items?.some((line)=>line.size&&!line.stock_checked&&!line.variant_reviewed)&&
         <label className="check"><input type="checkbox" name="sizeVerified" required/> {copy("Tôi đã kiểm tra đủ hàng theo size khách chọn")}</label>}

@@ -66,6 +66,7 @@ export async function readShipment(connection,waybill,{withFee=true}={}){
     expected:limited(ghn?(order.leadtime||order.expected_delivery_time):order.deliver_date),
     carrierCreated:ghn?limited(order.created_date):'',
     carrierUpdated:limited(ghn?order.updated_date:order.modified),
+    senderPays:ghn?(order.payment_type_id==null?null:Number(order.payment_type_id)===1):(order.is_freeship==null?null:Number(order.is_freeship)===1),
     cod:amount(ghn?order.cod_amount:order.pick_money),
     ...(fees??{fee:null,feePending:true}),syncedAt:Date.now(),
     ...(ghn&&(order.is_partial_return===true||order.IsPartialReturn===true)?

@@ -47,6 +47,7 @@ export async function manageGhnOrder(channelId,code,body) {
       if(input.address!==address)Object.assign(fields,{to_address:input.address},await resolveGhnAddress(input.address,connection));
       if(body.note!==undefined)fields.note=string(body.note,500);
       if(body.inspection)fields.required_note=choicesOf(body.inspection,inspection);
+      if(order.freight)ensure((body.payment===undefined||body.payment===1)&&input.address===order.address,409,'Không thay đổi địa chỉ hoặc bên trả cước sau khi chốt phí.');
       if(body.payment!==undefined)fields.payment_type_id=choicesOf(body.payment,[1,2]);
       for(const [key,max] of [['weight',19999],['length',200],['width',200],['height',200]]){
         const value=body[key];
@@ -58,6 +59,7 @@ export async function manageGhnOrder(channelId,code,body) {
       await ghn('v2/shipping-order/update',connection,{order_code:order.tracking,...fields});
       ({customer,phone,address}=input);
     }else if(action==='cod'){
+      ensure(!order.freight||order.freight.cod===body.amount,409,'COD phải khớp báo giá đã chốt.');
       ensure(Number.isInteger(body.amount)&&body.amount>=0&&body.amount<=50_000_000,400,'COD cần từ 0 đến 50 triệu đồng.');
       await ghn('v2/shipping-order/updateCOD',connection,{order_code:order.tracking,cod_amount:body.amount});
     }else if(Object.hasOwn(statusPaths,action)&&!(action==='cancel'&&before.status==='cancel')){

@@ -1,5 +1,6 @@
 'use client';
 
+import {FreightPanel,FreightInfo} from './freight.jsx';
 import { ListPagination } from './list-pagination.jsx';
 
 import { useDisplayLocale } from '../lib/display-locale.jsx';
@@ -32,7 +33,7 @@ function ShipmentInfo({ shipment,carrier,canSync=false }) {
     {shipment.expected&&<p>{copy("Giao dự kiến")} {carrierDate(shipment.expected,intl)}</p>}
     {shipment.carrierUpdated&&<p>{copy("Hãng cập nhật")} {carrierDate(shipment.carrierUpdated,intl)}</p>}
     {shipment.cod!==null&&<p>{copy("Thu hộ (COD)")} {money(shipment.cod)}</p>}
-    {shipment.fee!==null&&<p>{shipment.feePending?copy("Phí đã lưu lần trước"):shipment.feeKind==='base'?copy("Cước vận chuyển cơ bản"):copy("Phí vận chuyển")} {money(shipment.fee)}</p>}
+    {shipment.fee!=null&&<p>{shipment.feePending?copy("Phí đã lưu lần trước"):shipment.feeKind==='base'?copy("Cước vận chuyển cơ bản"):copy("Phí vận chuyển")} {money(shipment.fee)}</p>}
     {!shipment.feePending&&shipment.feeKind==='base'&&<p>{copy("GHN chưa trả tổng phí gồm các khoản phát sinh.")}</p>}
     {shipment.feePending&&<p>{copy("GHN chưa trả phí hiện tại.")}{canSync?copy(" Bạn có thể chọn Đồng bộ GHN để kiểm tra lại."):''}</p>}
   </div>;
@@ -94,6 +95,7 @@ function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, a
   },[result,activityTarget]);
   const [picked,setPicked]=useState(()=>new Set()),[printOrders,setPrintOrders]=useState(null);
   const [edit,setEdit]=useState(null),[busy,setBusy]=useState(false);
+  const [fees,setFees]=useState(null);
   const [carriers,setCarriers]=useState([]),[connection,setConnection]=useState(null),[shipmentOrder,setShipmentOrder]=useState(null);
   const [ghnSettings,setGhnSettings]=useState(null),[ghnOrder,setGhnOrder]=useState(null);
   const checkoutEnabled=owner&&channel.aiToolsEnabled===true&&!channel.messageBotPolicy?.unifiedAgent;
@@ -105,8 +107,8 @@ function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, a
     if(!owner)return;
     const controller=new AbortController();
     setCarrierError('');
-    api(carrierPath,'GET',undefined,controller.signal).then(({items})=>{
-      if(!controller.signal.aborted)setCarriers(items);
+    api(carrierPath,'GET',undefined,controller.signal).then(({items,policy,stats})=>{
+      if(!controller.signal.aborted){setCarriers(items);setFees({policy,stats,id:channel.id});}
     }).catch((problem)=>{if(!controller.signal.aborted)setCarrierError(problem.message);});
     return ()=>controller.abort();
   },[owner,carrierPath,carrierRevision]);
@@ -187,6 +189,7 @@ function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, a
       refresh={()=>setRevision((value)=>value+1)}/>}
     {panel==='carriers'&&<section className="card bot-workspace-card">
       <h2>{t('carriers')}</h2>
+      {fees?.id===channel.id&&channel.purpose==='sales'&&<FreightPanel key={channel.id} channel={channel.id} saved={fees.policy} stats={fees.stats} onSave={policy=>setFees({...fees,policy})}/>}
       <p className="dim">{copy("Lưu API token theo từng Page để lấy thông tin vận đơn.")}</p>
       {Object.entries(carrierLabels).map(([carrier,label])=>{
         const saved=carriers.find((item)=>item.carrier===carrier);
@@ -194,7 +197,7 @@ function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, a
           <div><strong>{label}</strong><small className="dim">{saved?copy("Đã lưu API token"):copy("Chưa lưu API token")}</small></div>
           <div className="faq-actions">
             <Button onClick={()=>setConnection({carrier,saved})}>{saved?copy("Sửa kết nối"):copy("Kết nối bằng API token")}</Button>
-            {saved&&carrier==='ghn'&&channel.purpose==='sales'&&<Button onClick={()=>setGhnSettings(saved)}>
+            {!fees?.policy&&saved&&carrier==='ghn'&&channel.purpose==='sales'&&<Button onClick={()=>setGhnSettings(saved)}>
               {saved.auto_config?copy("Tự tạo vận đơn · Đang bật"):copy("Cài tự tạo vận đơn")}
             </Button>}
             {saved&&<Button variant="subtle"  onClick={()=>setConnection({carrier,remove:true})}>{copy("Gỡ kết nối")}</Button>}
@@ -237,7 +240,7 @@ function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, a
               onChange={(event)=>setPicked(event.target.checked?new Set(printable.map((order)=>order.code)):new Set())}/>}</th>}
           <th scope="col">{t('orders')}</th><th scope="col">{t('filterDate')}</th><th scope="col">{t('expected')}</th><th scope="col">{t('recipient')}</th><th scope="col">{t('address')}</th>
           <th scope="col">{t('items')}</th><th scope="col" className="order-amount">{t('cod')}</th>
-          <th scope="col" className="order-amount">{t('shippingFee')}</th>{owner&&<th scope="col" className="order-table-actions">{t('actions')}</th>}
+          <th scope="col" className="order-amount">{owner?'Cước hãng':'Phí khách trả'}</th>{owner&&<th scope="col" className="order-table-actions">{t('actions')}</th>}
         </tr></thead>
         <tbody>{result.items.map((order,index)=>{
           const shipment=order.shipment;
@@ -253,6 +256,7 @@ function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, a
                 <button type="button" className="order-code-link" onClick={()=>setDetail(order)}>{order.tracking||order.code}</button>
                 {order.tracking&&<small className="dim">{order.code}</small>}
                 <span className="order-state" data-status={order.status}>{(shipment?.label&&copy(shipment.label))||t(order.status)}</span>
+                {order.freight_state&&<small className="dim">{({ready:'Chờ shop gửi',queued:'Đã xếp hàng',sending:'Đang gửi',check:'Cần đối chiếu mã SC-'+order.code,sent:'Đã gửi'})[order.freight_state]} · {order.freight?.carrier?.toUpperCase()}</small>}
                 {order.ghn_error&&<small className="order-row-warning">{copy("Cần kiểm tra GHN")}</small>}
                 {!order.ghn_error&&order.ghn_shop&&!order.tracking&&order.ghn_next&&<small className="dim">{copy("Chờ tạo vận đơn GHN")}</small>}
                 {shipment?.partial&&<small className="dim">{copy("Giao một phần")}</small>}
@@ -263,10 +267,10 @@ function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, a
               <td>{order.customer}<small className="dim">{order.phone}</small></td>
               <td className="order-address">{order.address}</td>
               <td className="order-product">{orderLinesText(order)}
-                <small className="dim">{money(orderGoodsTotal(order))}</small></td>
-              <td className="order-amount">{shipment?.cod!=null?money(shipment.cod):'—'}</td>
+                <small className="dim">{money(orderGoodsTotal(order))}</small>{order.freight&&<small>Phí {money(order.freight.fee)} · Tổng {money(order.freight.total)}</small>}</td>
+              <td className="order-amount">{shipment?.cod!=null?money(shipment.cod):order.freight?money(order.freight.cod):'—'}</td>
               <td className="order-amount">
-                {shipment?.fee!=null?<strong>{money(shipment.fee)}</strong>:'—'}
+                {!owner&&order.freight?money(order.freight.fee):shipment?.fee!=null?<strong>{money(shipment.fee)}</strong>:'—'}
                 {shipment?.feePending?<small className="dim">{t('awaitSync')}</small>:
                   shipment?.feeKind==='base'?<small className="dim">{t('baseFee')}</small>:null}
               </td>
@@ -274,16 +278,20 @@ function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, a
                 {!archived&&canPrint(order)&&<Button onClick={()=>setPrintOrders([order])}>{t('printLabel')}</Button>}
                 <OrderMenu code={order.code}>
                   {archived?<Button onClick={()=>setAction({order,kind:'restore'})}>{copy("Khôi phục")}</Button>:<>
+                  {order.freight_state==='ready'&&['new','packing'].includes(order.status)&&<Button onClick={async()=>{
+                    if(!window.confirm('Gửi đơn '+order.code+' sang '+order.freight.carrier.toUpperCase()+' với COD '+money(order.freight.cod)+'?'))return;
+                    try{await api('orders/dispatch','POST',{channel:channel.id,code:order.code,updated:order.updated});complete('Đã xếp hàng tạo vận đơn.')}catch(e){setError(e.message)}
+                  }}>Gửi sang {order.freight.carrier.toUpperCase()}</Button>}
                   {order.carrier==='ghn'&&order.tracking&&<GhnOrderActions order={order} includePrint={false} open={(kind)=>setAction({order,kind})}/>}
                   {order.carrier!=='ghn'&&<Button onClick={()=>setEdit(order)}>{copy("Xem và cập nhật")}</Button>}
                   {!order.tracking&&!order.ghn_next&&['new','packing'].includes(order.status)&&
                     <Button onClick={()=>setAction({order,kind:'edit'})}>{copy("Sửa người nhận")}</Button>}
                   {!order.ghn_next&&(!order.tracking||['cancelled','delivered'].includes(order.status))&&
                     <Button onClick={()=>setAction({order,kind:'archive'})}>{copy("Ẩn đơn")}</Button>}
-                  {!order.ghn_shop&&order.carrier!=='ghn'&&<Button disabled={!carriers.length} onClick={()=>setShipmentOrder(order)}>
+                  {!['sending','queued'].includes(order.freight_state)&&!order.ghn_shop&&order.carrier!=='ghn'&&<Button disabled={!carriers.length} onClick={()=>setShipmentOrder(order)}>
                     {order.shipment?copy("Đồng bộ vận đơn"):copy("Gắn vận đơn")}
                   </Button>}
-                  {ghn?.auto_config&&!order.tracking&&!order.ghn_next&&['new','packing'].includes(order.status)&&
+                  {!order.freight&&ghn?.auto_config&&!order.tracking&&!order.ghn_next&&['new','packing'].includes(order.status)&&
                     (!order.ghn_shop||order.ghn_shop===ghn.account_ref)&&<Button onClick={()=>setGhnOrder(order)}>
                       {order.ghn_error?copy("Sửa địa chỉ / gửi lại"):copy("Gửi sang GHN")}
                     </Button>}
@@ -300,13 +308,14 @@ function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, a
       <p><strong>{detail.customer}</strong> · {detail.phone}<br/>{detail.address}</p>
       <p>{orderLinesText(detail)} · {money(orderGoodsTotal(detail))}</p>
       <p className="dim">{copy("Ngày tạo")} {dateTime(detail.created)}</p>
+      <FreightInfo order={detail} owner={owner}/>
       {owner&&<p className="dim">{copy("Người tạo đơn")} · {detail.createdBy?workActorLabel(detail.createdBy,copy):
         detail.bot_created?copy('AI Agent'):copy('Chưa ghi nhận người tạo')}</p>}
       {detail.ghn_error&&<p className="formerror" role="status">{detail.ghn_error}</p>}
       {detail.shipment&&<ShipmentInfo shipment={detail.shipment} carrier={detail.carrier} canSync={owner}/>}
     </Dialog>}
     {printOrders&&<OrderPrint channel={channel.id} orders={printOrders} close={()=>setPrintOrders(null)}/>}
-    {createOpen&&<CreateOrder channel={channel.id} ghn={!!ghn?.auto_config} close={()=>setCreateOpen(false)} complete={complete}/>}
+    {createOpen&&<CreateOrder channel={channel.id} policy={fees?.id===channel.id?fees.policy:null} ghn={!!ghn?.auto_config} close={()=>setCreateOpen(false)} complete={complete}/>}
     {action&&<OrderAction order={action.order} action={action.kind} channel={channel.id} close={()=>setAction(null)} complete={complete}/>}
     {ghnSettings&&<GhnSettings connection={ghnSettings} channel={channel.id} close={()=>setGhnSettings(null)}
       refresh={()=>setCarrierRevision((value)=>value+1)}/>}
@@ -339,7 +348,7 @@ function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, a
         carrier:form.get('carrier'),tracking:form.get('tracking')},AbortSignal.timeout(15_000));
       setRevision((value)=>value+1);
     }}>
-      <Field label={copy("Hãng vận chuyển")}><select name="carrier" defaultValue={carriers.find((item)=>item.carrier===shipmentOrder.carrier)?.carrier??carriers[0]?.carrier} required>
+      <Field label={copy("Hãng vận chuyển")}><select name="carrier" defaultValue={carriers.find((item)=>item.carrier===(shipmentOrder.carrier||shipmentOrder.freight?.carrier))?.carrier??carriers[0]?.carrier} required>
         {carriers.map(({carrier})=><option key={carrier} value={carrier}>{carrierLabels[carrier]}</option>)}
       </select></Field>
       <Field label={copy("Mã vận đơn")}><input name="tracking" maxLength={100} defaultValue={shipmentOrder.tracking} required/></Field>
@@ -355,7 +364,7 @@ function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, a
       <Field label={copy("Trạng thái đơn")}><select name="status" defaultValue={edit.status}>
         {[edit.status,...transitions[edit.status].filter((status)=>!edit.ghn_shop||status!=='cancelled'||(!edit.tracking&&!edit.ghn_next))].map((value)=><option key={value} value={value}>{t(value)}</option>)}
       </select></Field>
-      <Field label={copy("Mã vận đơn")}><input name="tracking" readOnly={!!edit.ghn_shop} maxLength={100} defaultValue={edit.tracking}/></Field>
+      <Field label={copy("Mã vận đơn")}><input name="tracking" readOnly={!!edit.ghn_shop||!!edit.freight&&(edit.freight.carrier!=='manual'||!!edit.carrier)} maxLength={100} defaultValue={edit.tracking}/></Field>
       <h3>{copy("Lịch sử trạng thái")}</h3>
       <ol>{edit.history.map((item)=><li key={item.at}>{dateTime(item.at)} · {t(item.status)}</li>)}</ol>
     </Dialog>}

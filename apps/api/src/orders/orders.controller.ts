@@ -1,4 +1,5 @@
 import {checkLine,sizeKey} from '../catalog/inventory.mjs';
+import {policyOf,quote} from './freight.mjs';
 import { displayWorkActor, recordWorkEvent, workActor } from '../shops/work-activity.mjs';
 import { pageNumber, pageSize, readPage } from '../db/pagination.mjs';
 import { ownerOnly } from '../shops/tenant.mjs';
@@ -45,7 +46,7 @@ export class OrdersController {
     const start=day?Date.parse(day+'T00:00:00+07:00'):null;
     ensure(!day||(/^\d{4}-\d{2}-\d{2}$/.test(day)&&Number.isFinite(start)&&
       new Date(start+7*60*60_000).toISOString().slice(0,10)===day),400,'Ngày tạo đơn không hợp lệ.');
-    const sql=`SELECT code,sku,product_name,quantity,unit_price,items,customer,phone,address,status,tracking,created,updated,history,carrier,shipment,ghn_shop,ghn_next,ghn_error,archived_at
+    const sql=`SELECT code,sku,product_name,quantity,unit_price,items,customer,phone,address,status,tracking,created,updated,history,carrier,shipment,ghn_shop,ghn_next,ghn_error,archived_at,freight_state,freight-'policy'-'ref' AS freight
       ${req.actor.memberRole==='OWNER'?',bot_created,created_actor':''}
       FROM shop_orders WHERE channel_id=$1 AND (archived_at IS NOT NULL)=$6 AND ($2='' OR status=$2) AND ($5='' OR code=$5)
       AND ($7::bigint IS NULL OR (created>=$7 AND created<$7+86400000))
@@ -55,8 +56,13 @@ export class OrdersController {
     const list=rawPage!==undefined?await readPage(sql,sort,args,pageNumber(rawPage)):null;
     const rows=list?list.items:await all(sql+' ORDER BY '+sort+' LIMIT '+(pageSize+1),...args);
     const last=rows[pageSize-1];
-    const items=rows.slice(0,pageSize).map(({created_actor,...row})=>created_actor
-      ?{...row,createdBy:displayWorkActor(created_actor)}:row);
+    const items=rows.slice(0,pageSize).map(({created_actor,...row})=>{
+      if(req.actor.memberRole!=='OWNER'){
+        if(row.freight)delete row.freight.cost;
+        if(row.shipment)delete row.shipment.fee;
+      }
+      return created_actor?{...row,createdBy:displayWorkActor(created_actor)}:row;
+    });
     return json(res,200,{items,next:rows.length>pageSize?last.created+':'+last.code:null,
       ...(list?{page:list.page,total:list.total}:{}),...(req.actor.memberRole==='OWNER'&&agentIncluded(plan)?{enabled:channel.orders_enabled,aiMode:channel.order_ai_mode,
       templates:channel.order_templates,cases:channel.order_cases}:{})});
@@ -101,16 +107,21 @@ export class OrdersController {
           (!existing.created_actor||existing.created_actor.id===req.actor.id)&&existing.customer===details.customer&&existing.phone===details.phone&&existing.address===details.address,409,'Mã yêu cầu đã được sử dụng.');
         return;
       }
-      const product=await get('SELECT sku,name,price,in_stock,size_stock FROM catalog_products WHERE channel_id=$1 AND sku=$2 FOR UPDATE',channel.id,sku);
+      const product=await get('SELECT sku,name,price,in_stock,size_stock,parcel FROM catalog_products WHERE channel_id=$1 AND sku=$2 FOR UPDATE',channel.id,sku);
       ensure(product?.in_stock,400,'Mã sản phẩm chưa có trong danh mục hoặc đã hết hàng.');
-      const line=checkLine(product,{sku,quantity,name:product.name,size:string(body.size,16),unit_price:product.price});
+      const line=checkLine(product,{parcel:product.parcel,sku,quantity,name:product.name,size:string(body.size,16),unit_price:product.price});
       ensure(line.available,409,line.stockIssue||'Không đủ tồn kho.');
       const items=product.size_stock||line.size?[line]:null;
-      if(body.sendToGhn===true)ensure(await get(`SELECT 1 FROM shop_carriers WHERE channel_id=$1
+      const policy=(await get('SELECT shipping_policy FROM channels WHERE id=$1',channel.id)).shipping_policy;
+      const paid=body.paid??0;
+      ensure(!paid||policy&&req.actor.memberRole==='OWNER',403,'Chỉ chủ shop được ghi nhận tiền trả trước.');
+      const freight=await quote(channel.id,policy,[line],details.address,body.choice,paid);
+      if(freight?.policy.auto)ownerOnly(req.actor);
+      if(!freight&&body.sendToGhn===true)ensure(await get(`SELECT 1 FROM shop_carriers WHERE channel_id=$1
         AND carrier='ghn' AND auto_config IS NOT NULL FOR SHARE`,channel.id),409,'Bật và lưu cấu hình tự tạo vận đơn GHN trước.');
       const actor=await workActor(channel.shop_id,req.actor.id);
       const now=Date.now();
-      ensure(await createShopOrder(channel.id,'',{code,quantity,items,...details},product,now,false,body.sendToGhn===true,actor),
+      ensure(await createShopOrder(channel.id,'',{code,quantity,items,freight,...details},product,now,false,body.sendToGhn===true,actor),
         409,'Page không còn đủ điều kiện tạo đơn.');
       await recordWorkEvent(channel,{id:'order:'+channel.id+':'+code,kind:'order',subject:code,at:now,actor});
     });
@@ -126,7 +137,7 @@ export class OrdersController {
     const {customer,phone,address}=recipient(body);
     const result=await run(`UPDATE shop_orders SET customer=$3,phone=$4,address=$5,updated=GREATEST(updated+1,$6)
       WHERE channel_id=$1 AND code=$2 AND updated=$7 AND archived_at IS NULL AND tracking=''
-        AND ghn_next IS NULL AND status IN ('new','packing')`,channel.id,code,customer,phone,address,Date.now(),body.updated);
+        AND ghn_next IS NULL AND COALESCE(freight_state,'') NOT IN ('sending','queued','check') AND (freight IS NULL OR address=$5) AND status IN ('new','packing')`,channel.id,code,customer,phone,address,Date.now(),body.updated);
     ensure(result.changes,409,'Đơn đã thay đổi hoặc đang có vận đơn. Hãy làm mới và kiểm tra trạng thái.');
     return json(res,200,{ok:true});
   }
@@ -141,7 +152,7 @@ export class OrdersController {
     const result=await run(`UPDATE shop_orders SET archived_at=CASE WHEN $4 THEN NULL ELSE $3::bigint END,
       updated=GREATEST(updated+1,$3)
       WHERE channel_id=$1 AND code=$2 AND updated=$5
-        AND ($4 OR (ghn_next IS NULL AND (tracking='' OR status IN ('cancelled','delivered'))))`,
+        AND COALESCE(freight_state,'') NOT IN ('queued','sending','check') AND ($4 OR (ghn_next IS NULL AND (tracking='' OR status IN ('cancelled','delivered'))))`,
       channel.id,code,now,body.restore===true,body.updated);
     ensure(result.changes,409,'Đơn đã thay đổi hoặc vận đơn vẫn đang xử lý. Hãy làm mới và kiểm tra trạng thái.');
     return json(res,200,{ok:true});
@@ -191,7 +202,7 @@ export class OrdersController {
     const before=position?/^(\d{1,15}):([A-F0-9]{16})$/.exec(position):null;
     ensure(!position||before,400,'Vị trí phân trang không hợp lệ.');
     const phone=canonicalPhone(search);
-    const rows=await all(`SELECT v.code,v.sender_id,v.sku,v.quantity,v.unit_price,v.items,v.customer,v.phone,v.address,v.confirmed_at,v.status,m.status AS message_status,
+    const rows=await all(`SELECT v.code,v.sender_id,v.sku,v.quantity,v.unit_price,v.items,v.freight-'policy'-'ref' AS freight,v.customer,v.phone,v.address,v.confirmed_at,v.status,m.status AS message_status,
       EXISTS(SELECT 1 FROM inventory_allocations a WHERE a.channel_id=v.channel_id AND a.code=v.code AND a.phase='held') AS stock_held
       FROM order_verifications v LEFT JOIN inbox_messages m ON m.id=v.notice_message_id
       WHERE v.channel_id=$1 AND v.status IN ('pending','verified')
@@ -303,11 +314,43 @@ export class OrdersController {
     return json(res,200,{ok:true});
   }
 
+  @Post('freight')
+  async saveFreight(@Req() req: AppRequest,@Res() res: Response){
+    const body=await jsonBody(req);
+    const c=await access(req.actor,string(body.channel,50,{required:true}));
+    ensure(c.page_purpose==="sales"&&c.platform==="fb",409,"Chọn Page bán hàng để cấu hình phí.");
+    const policy=policyOf(body.policy);
+    if(policy&&policy.route!=='manual'){
+      const links=await all('SELECT carrier FROM shop_carriers WHERE channel_id=$1',c.id);
+      const needed=['buyer','cheapest'].includes(policy.route)?['ghn','ghtk']:[policy.route];
+      ensure(needed.every(key=>links.some(l=>l.carrier===key)),409,'Kết nối các hãng được chọn trước khi lưu.');
+    }
+    const saved=await run('UPDATE channels SET shipping_policy=$2 WHERE id=$1 AND shipping_policy IS NOT DISTINCT FROM $3::jsonb',
+      c.id,policy?JSON.stringify(policy):null,body.previous?JSON.stringify(body.previous):null);
+    ensure(saved.changes,409,'Cấu hình đã thay đổi. Tải lại trước khi sửa.');
+    return json(res,200,{policy});
+  }
+
+  @Post('dispatch')
+  async dispatch(@Req() req:AppRequest,@Res() res:Response){
+    const body=await jsonBody(req);
+    const c=await access(req.actor,string(body.channel,50,{required:true}));
+    const row=await run(`UPDATE shop_orders SET freight_state='queued',updated=GREATEST(updated+1,$4)
+      WHERE channel_id=$1 AND code=$2 AND updated=$3 AND tracking='' AND freight_state='ready'
+      AND archived_at IS NULL AND status IN ('new','packing')`,c.id,string(body.code,16,{required:true}),body.updated,Date.now());
+    ensure(row.changes,409,'Đơn đã thay đổi hoặc đã gửi hãng.');
+    return json(res,200,{ok:true});
+  }
+
   @Get('carriers')
   async carriers(@Req() req: AppRequest, @Res() res: Response, @Query('channel') id: string) {
     const channel = await access(req.actor,string(id,50,{required:true}));
     const items = await all('SELECT carrier,account_ref,auto_config FROM shop_carriers WHERE channel_id=$1 ORDER BY carrier',channel.id);
-    return json(res,200,{items:items.map(({auto_config,...row})=>auto_config?{...row,auto_config}:row)});
+    const stats=await get(`SELECT count(*) AS orders,coalesce(sum((freight->>'fee')::bigint),0)::bigint AS charged,
+      coalesce(sum((shipment->>'fee')::bigint),0)::bigint AS cost
+      FROM shop_orders WHERE channel_id=$1 AND freight IS NOT NULL AND status<>'cancelled'
+      AND shipment->>'fee' ~ '^[0-9]+$' AND shipment->>'feeKind' IS DISTINCT FROM 'base' AND shipment->>'feePending' IS DISTINCT FROM 'true'`,channel.id);
+    return json(res,200,{stats,policy:channel.shipping_policy,items:items.map(({auto_config,...row})=>auto_config?{...row,auto_config}:row)});
   }
 
   @Post('carriers')
@@ -368,7 +411,7 @@ export class OrdersController {
     const updated=await run(`UPDATE shop_orders o SET address=$3,ghn_config=c.auto_config,ghn_shop=c.account_ref,
       ghn_next=$4,ghn_error=NULL,ghn_attempts=0,updated=GREATEST(o.updated+1,$4)
       FROM shop_carriers c WHERE o.channel_id=$1 AND o.code=$2 AND o.archived_at IS NULL AND o.updated=$5
-        AND o.tracking='' AND o.ghn_next IS NULL AND o.status IN ('new','packing')
+        AND o.freight IS NULL AND o.tracking='' AND o.ghn_next IS NULL AND o.status IN ('new','packing')
         AND c.channel_id=o.channel_id AND c.carrier='ghn' AND c.auto_config IS NOT NULL
         AND (o.ghn_shop IS NULL OR o.ghn_shop=c.account_ref)`,channel.id,code,address,Date.now(),body.updated);
     ensure(updated.changes,409,'Đơn đã thay đổi, đang xử lý hoặc GHN chưa được bật tự tạo vận đơn.');
@@ -384,16 +427,22 @@ export class OrdersController {
     const tracking = string(body.tracking,100,{required:true});
     ensure(/^[a-z0-9][a-z0-9._-]*$/i.test(tracking),400,'Mã vận đơn không hợp lệ.');
     ensure(Number.isSafeInteger(body.updated),400,'Thông tin phiên bản đơn không hợp lệ.');
-    const order = ensure(await get('SELECT updated,ghn_shop FROM shop_orders WHERE channel_id=$1 AND code=$2 AND archived_at IS NULL',channel.id,code),
+    const order = ensure(await get('SELECT updated,ghn_shop,freight,freight_state,tracking FROM shop_orders WHERE channel_id=$1 AND code=$2 AND archived_at IS NULL',channel.id,code),
       404,'Không tìm thấy đơn hàng.');
+    ensure(!['queued','sending'].includes(order.freight_state)&&(!order.freight||order.freight.carrier==='manual'||order.freight.carrier===carrier),409,'Đơn đang gửi hoặc đã chốt hãng khác.');
     ensure(!order.ghn_shop,409,'Đơn được hệ thống quản lý vận đơn GHN tự động.');
     ensure(order.updated===body.updated,409,'Đơn đã thay đổi. Tải lại rồi thử lại.');
     const connection=ensure(await get('SELECT * FROM shop_carriers WHERE channel_id=$1 AND carrier=$2',channel.id,carrier),
       409,'Lưu thông tin hãng vận chuyển trước khi đồng bộ.');
     await throttle('shipment-sync:'+channel.id,30,60_000);
     const shipment=await readShipment(connection,tracking);
+    if(order.freight){
+      ensure(shipment.senderPays!==false,409,'Vận đơn đang yêu cầu khách trả thêm cước. Hãy đổi sang shop trả cước.');
+      ensure(shipment.cod===order.freight.cod,409,'COD của hãng khác tổng thu hộ đã chốt.');
+      ensure(!order.tracking||order.tracking===shipment.code,409,'Đơn đã có vận đơn khác.');
+    }
     const updated=Math.max(Date.now(),order.updated+1);
-    const saved=await get(`UPDATE shop_orders o SET carrier=$3,tracking=$4,shipment=$5,updated=$6
+    const saved=await get(`UPDATE shop_orders o SET freight_state=CASE WHEN freight IS NOT NULL THEN 'sent' END,carrier=$3,tracking=$4,shipment=$5,updated=$6
       WHERE channel_id=$1 AND code=$2 AND updated=$7 AND EXISTS(
         SELECT 1 FROM shop_carriers c WHERE c.channel_id=o.channel_id AND c.carrier=$3
           AND c.sealed_token=$8 AND c.account_ref=$9) RETURNING updated`,
@@ -428,7 +477,7 @@ export class OrdersController {
     const row = await get(`UPDATE shop_orders SET status=$3,tracking=$4,updated=$5,
       carrier=CASE WHEN tracking=$4 THEN carrier END,shipment=CASE WHEN tracking=$4 THEN shipment END,
       history=CASE WHEN status<>$3 THEN history||jsonb_build_array(jsonb_build_object('status',$3::text,'at',$5::bigint)) ELSE history END
-      WHERE channel_id=$1 AND code=$2 AND status=$6 AND updated=$7 AND archived_at IS NULL AND (carrier IS DISTINCT FROM 'ghn' OR tracking='' OR (tracking=$4 AND $3=$6)) AND (ghn_shop IS NULL OR (tracking=$4 AND ($3<>'cancelled' OR status='cancelled' OR (tracking='' AND ghn_next IS NULL)))) RETURNING code`,
+      WHERE channel_id=$1 AND code=$2 AND status=$6 AND updated=$7 AND archived_at IS NULL AND COALESCE(freight_state,'') NOT IN ('queued','sending','check') AND (freight IS NULL OR tracking=$4 OR (freight->>'carrier'='manual' AND carrier IS NULL)) AND (carrier IS DISTINCT FROM 'ghn' OR tracking='' OR (tracking=$4 AND $3=$6)) AND (ghn_shop IS NULL OR (tracking=$4 AND ($3<>'cancelled' OR status='cancelled' OR (tracking='' AND ghn_next IS NULL)))) RETURNING code`,
       channel.id,code,status,tracking,now,previous,body.updated);
     ensure(row,409,'Đơn đã thay đổi. Tải lại danh sách và thử lại.');
     return json(res,200,{ok:true});

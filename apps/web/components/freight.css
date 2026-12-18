@@ -1,0 +1,17 @@
+.sc-freight{container-type:inline-size;margin-block:14px;padding:16px;border:1px solid var(--line);border-radius:14px;overflow-wrap:anywhere}
+.sc-freight fieldset,.sf-stack{display:grid;gap:14px;min-width:0;margin:0;border:0;padding:0}
+.sc-freight p{margin:5px 0;line-height:1.55}
+.sc-freight label:not(.check){display:grid;align-content:start;gap:6px;font-size:13px;font-weight:600;min-width:0}
+.sc-freight small{font-size:13px;font-weight:400;line-height:1.5}
+.sc-freight select,.sc-freight input:not([type=checkbox]){width:100%;min-width:0;min-height:44px}
+.sc-freight summary{cursor:pointer;font-weight:600;padding-block:12px}
+.sc-freight :focus-visible{outline:2px solid var(--control-accent);outline-offset:3px}
+.sf-columns,.sf-grid,.sf-rule{display:grid;gap:14px;min-width:0;align-items:start}
+.sf-columns{grid-template-columns:minmax(0,1.6fr) minmax(240px,1fr);gap:24px}
+.sf-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+.sf-rule{grid-template-columns:1fr 1fr auto;align-items:end}
+.sf-columns aside{background:var(--theme-soft);border-radius:12px;padding:16px}
+.sf-columns aside p{display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:8px 0;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+.sc-freight button{min-height:44px;justify-self:start}
+@container(max-width:760px){.sf-columns{grid-template-columns:minmax(0,1fr)}}
+@container(max-width:440px){.sf-grid,.sf-rule{grid-template-columns:minmax(0,1fr)}}
