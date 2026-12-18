@@ -21,16 +21,21 @@ function publicLookup(hostname,options,callback){
   });
 }
 
-async function imageBytes(value){
+export async function imageBytes(value,redirects=0,signal=AbortSignal.timeout(5_000)){
   const url=new URL(value);
   if(url.protocol!=='https:'||url.username||url.password||url.port||
     ipaddr.isValid(url.hostname.replace(/^\[|\]$/g,'')))throw new Error('Invalid image URL.');
   return new Promise((resolve,reject)=>{
-    const req=request(url,{agent:false,lookup:publicLookup,signal:AbortSignal.timeout(5_000)},(res)=>{
+    const req=request(url,{agent:false,lookup:publicLookup,signal},(res)=>{
       res.on('error',reject);
+      if(redirects>0&&[301,302,303,307,308].includes(res.statusCode)&&res.headers.location){
+        res.destroy();
+        try{resolve(imageBytes(new URL(res.headers.location,url),redirects-1,signal));}catch(err){reject(err)}
+        return;
+      }
       if(res.statusCode!==200||Number(res.headers['content-length'])>maxBytes){
         res.destroy();
-        reject(new Error('Image download failed.'));
+        reject(Object.assign(new Error('Image download failed.'),{http:res.statusCode}));
         return;
       }
       const chunks=[];

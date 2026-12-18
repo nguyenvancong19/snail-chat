@@ -1,3 +1,4 @@
+import {preparePhotos,deliverPhotos} from './catalog-upload.mjs';
 import {photoPlan} from '../ai/product-photos.mjs';
 import {cancelBatch,takePending,enqueueBatch,readBatch,wantsPerson,conciseReply} from '../ai/message-batch.mjs';
 import { syncProfiles } from './contact-profiles.mjs';
@@ -807,40 +808,8 @@ async function sendMessengerPayload(channel,sender,token,message,quoteMid=null,h
   return s(result?.message_id);
 }
 
-async function sendCatalogPhotos(channel,item,token){
-  const {entries}=item.catalogPhotoBundle;
-  const payloads=await Promise.all(entries.map(async({sku,url:source},index)=>{
-    if(source.startsWith('https://'))return {url:source};
-    const [,type,encoded]=/^data:(image\/(?:jpeg|png|webp));base64,(.+)$/.exec(source);
-    const form=new FormData();
-    form.set('message',JSON.stringify({attachment:{type:'image',payload:{is_reusable:true}}}));
-    form.set('filedata',new Blob([Buffer.from(encoded,'base64')],{type}),sku+'-'+(index+1)+'.'+type.split('/')[1]);
-    const uploaded=await graph('fb',pathId(channel.meta_id)+'/message_attachments',{token,method:'POST',body:form,timeout:15_000})
-      .catch(()=>null);
-    return {attachment_id:ensure(s(uploaded?.attachment_id),502,'Chưa tải được bộ ảnh lên Messenger.')};
-  }));
-
-  let introId='';
-  let delivered=0;
-  try{
-    ensure(item.created>Date.now()-messageWindow,409,'Đã hết thời gian nhắn tin Messenger.');
-    introId=await sendMessengerPayload(channel,item.sender_id,token,{text:item.reply});
-    if(!introId)throw Object.assign(new Error('Meta chưa xác nhận tin nhắn.'),{ambiguous:true});
-    const sentAt=Date.now();
-    for(const [index,payload] of payloads.entries()){
-      ensure(item.created>Date.now()-messageWindow,409,'Đã hết thời gian nhắn tin Messenger.');
-      const mid=await sendMessengerPayload(channel,item.sender_id,token,{attachment:{type:'image',payload}});
-      if(!mid)throw Object.assign(new Error('Meta chưa xác nhận ảnh.'),{ambiguous:true});
-      delivered++;
-      await run(`INSERT INTO messenger_page_messages(channel_id,remote_id,recipient_id,created,text,attachments)
-        VALUES($1,$2,$3,$4,'',$5) ON CONFLICT(channel_id,remote_id) DO NOTHING`,channel.id,mid,item.sender_id,Date.now(),
-      JSON.stringify([{type:'image',name:entries[index].sku+' · Ảnh '+(index+1),url:entries[index].url}]));
-    }
-    return {id:introId,sentAt};
-  }catch(error){
-    if(!introId&&!error.ambiguous)throw error;
-    throw Object.assign(new AppError(502,'Meta đã xác nhận '+delivered+'/'+entries.length+' ảnh. Kiểm tra Messenger trước khi gửi lại.'),{ambiguous:true});
-  }
+function photoUploader(channel,token){
+  return body=>graph('fb',pathId(channel.meta_id)+'/message_attachments',{token,method:'POST',body,timeout:9000});
 }
 
 async function sendReply(c,item,messaging) {
@@ -857,7 +826,10 @@ async function sendReply(c,item,messaging) {
     const posted=nested&&id&&await graph('fb',pathId(id),{token,fields:'parent{id}',timeout:2_500}).catch(()=>null);
     return {id,sentAt,parent:facebook?item.remote_id:null,checkParent:!!nested,observedParent:s(posted?.parent?.id||posted?.parent)};
   }
-  if(item.catalogPhotoBundle)return sendCatalogPhotos(c,item,token);
+  if(item.catalogPhotoBundle)return deliverPhotos(c,item,{
+    upload:photoUploader(c,token),windowMs:messageWindow,
+    send:message=>sendMessengerPayload(c,item.sender_id,token,message)
+  });
   const attachment=item.reply_payload?.attachment;
   let message={text:item.reply};
   if(attachment){
@@ -1335,6 +1307,15 @@ export async function replyTick(messaging=false) {
     if(item.automatic&&messaging&&await manuallyAnswered(item))return finish('review');
     item.humanReply=messaging&&!item.automatic&&!!item.queued_by&&item.reply_payload?.human===true;
     if(messaging&&!item.humanReply&&item.created<=Date.now()-messageWindow)return finish('expired');
+    if(item.catalogPhotoBundle){
+      // Prepare before locking the contact. Recheck automation, takeover and catalog before dispatch.
+      try{
+        ensure(await activePage(c.id),403,'Page đang tạm dừng.');
+        await preparePhotos(c,item,photoUploader(c,validToken(c)));
+      }catch(err){
+        return finish('review',err instanceof AppError?err.message:'Chưa chuẩn bị được ảnh sản phẩm.');
+      }
+    }
     if(messaging&&item.automatic){
       const updated=await run(`UPDATE inbox_messages m SET reply=$3 FROM channels c
         WHERE m.id=$1 AND m.status='sending' AND m.reply_claim_until=$2 AND c.id=m.channel_id
@@ -1442,8 +1423,8 @@ export async function replyTick(messaging=false) {
     if(status==='replied'&&messaging){
       return transaction(async()=>{
         const now=receipt.sentAt??Date.now();
-        const updated=await run(`UPDATE inbox_messages SET status='replied',sent_at=$3,reply_remote_id=$4,reply_error=NULL
-          WHERE id=$1 AND status='sending' AND reply_claim_until=$2`,id,claimUntil,now,receipt.id);
+        const updated=await run(`UPDATE inbox_messages SET status='replied',sent_at=$3,reply_remote_id=$4,reply_error=$5
+          WHERE id=$1 AND status='sending' AND reply_claim_until=$2`,id,claimUntil,now,receipt.id,receipt.warning??null);
         if(!updated.changes)return;
         if(!item.automatic&&item.reply_actor)await recordWorkEvent(c,{
           id:'reply:'+c.id+':'+receipt.id,kind:'reply',subject:item.sender_id,at:now,actor:item.reply_actor,

@@ -338,5 +338,11 @@ CREATE TABLE IF NOT EXISTS meta_choices (
   ALTER TABLE shop_orders ADD COLUMN IF NOT EXISTS freight_sync BIGINT;
   CREATE INDEX IF NOT EXISTS ghtk_sync ON shop_orders(freight_sync) WHERE carrier='ghtk' AND freight IS NOT NULL;
   CREATE INDEX IF NOT EXISTS pending_shipping ON shop_orders(created) WHERE freight_state='queued';
+  CREATE TABLE IF NOT EXISTS messenger_photo_cache (
+    channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    page_id TEXT NOT NULL, digest TEXT NOT NULL, attachment_id TEXT NOT NULL, expires BIGINT NOT NULL,
+    PRIMARY KEY(channel_id,page_id,digest)
+  );
+  CREATE INDEX IF NOT EXISTS messenger_photo_expiry ON messenger_photo_cache(expires);
   CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
 `;

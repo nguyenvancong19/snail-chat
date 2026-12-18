@@ -113,7 +113,7 @@ export function MessengerTimeline({ customer, items, outbound=[], onQuote, selec
       {key:message.id,mid:message.mid,by:'customer',label:customer,text:message.text,created:message.created,
         attachments:message.attachments,quoteMid:message.quoteMid,botCategory:message.botCategory,
         review:productReviewEnabled?message.orderReview:null,status:message.status,paused:message.agentResumeAt>Date.now(),
-        replyError:message.status!=='replied'?message.replyError:null},
+        replyError:message.status!=='replied'||message.replyError?.startsWith('Ảnh sản phẩm · ')?message.replyError:null},
       ...(message.greeting?[{key:message.id+'-greeting',mid:message.greetingMid,by:'page',label:'Lời chào tự động',
         text:message.greeting,created:message.created}]:[]),
       ...(message.previousReplies??[]).map((entry,index)=>({
@@ -149,7 +149,7 @@ export function MessengerTimeline({ customer, items, outbound=[], onQuote, selec
         {aiToolsEnabled===true&&entry.botCategory&&!/^ai agent$/i.test(entry.botCategory)&&<small className="bot-category">{copy(entry.botCategory)}</small>}
         {entry.text&&<p>{entry.text}</p>}
         <MessageAttachments attachments={entry.attachments}/>
-        {entry.replyError&&(!entry.review||entry.review.decision)&&<p className="notice">{copy(entry.replyError)}</p>}
+        {entry.replyError&&(!entry.review||entry.review.decision)&&<div className="notice" role="status">{entry.replyError.startsWith('Ảnh sản phẩm · ')?entry.replyError.split(' · ').map((part,i)=><div key={i}>{part}</div>):copy(entry.replyError)}</div>}
       </div>
       {entry.review&&<AgentProductReview id={entry.key} review={entry.review}
         {...{canRespond}} status={entry.status} paused={entry.paused} latest={entry.key===latestId}/>}
