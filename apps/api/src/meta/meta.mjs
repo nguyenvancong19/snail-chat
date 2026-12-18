@@ -1139,11 +1139,11 @@ export async function replyTick(messaging=false) {
           result=tracking?{action:'reply',reply:tracking}:
             await runSalesAgent(c,policy,item.text,{...prompt,customerName:c.message_personalize?await messengerName(c,item.sender_id):''});
           if(!await currentMemory())return finish('review','Bộ nhớ vừa thay đổi.');
-          if(!tracking&&!result?.bundle&&result?.action==='reply'&&recentReplies.length){
+          if(!tracking&&!result?.bundle&&!result?.cartNotice&&result?.action==='reply'&&recentReplies.length){
             result.reply=conciseReply(result.reply,recentReplies,item.text,result.shopAddress);
             if(!result.reply)return finish('review','Nội dung trùng phản hồi gần đây. Shop kiểm tra trước khi gửi.');
           }
-          if(!tracking&&!result?.bundle&&result?.action==='reply'&&!memory?.note){
+          if(!tracking&&!result?.bundle&&!result?.cartNotice&&result?.action==='reply'&&!memory?.note){
             const known=Object.fromEntries(Object.entries(memory?.facts??{}).filter(([,fact])=>!fact.sku||fact.sku===result.sku));
             result.reply=skipRepeat(result.reply,known);
             if(!result.reply)return finish('review','Agent cần đối chiếu thông tin khách đã cung cấp.');
