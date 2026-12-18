@@ -187,16 +187,18 @@ function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, a
     {panel==='buyers'&&<BuyerVerification channel={channel.id} refreshOrders={()=>{setRevision((value)=>value+1);refreshWorkspace?.().catch(()=>{});}}/>}
     {checkoutEnabled&&checkoutCases&&<CheckoutCases channel={channel.id} saved={checkoutCases} close={()=>setCheckoutCases(null)}
       refresh={()=>setRevision((value)=>value+1)}/>}
-    {panel==='carriers'&&<section className="card bot-workspace-card">
+    {panel==='carriers'&&<section className="card bot-workspace-card sf-carriers">
       <h2>{t('carriers')}</h2>
       {fees?.id===channel.id&&channel.purpose==='sales'&&<FreightPanel key={channel.id} channel={channel.id} saved={fees.policy} stats={fees.stats} onSave={policy=>setFees({...fees,policy})}/>}
-      <p className="dim">{copy("Lưu API token theo từng Page để lấy thông tin vận đơn.")}</p>
+      <h3>Kết nối hãng vận chuyển</h3>
+      <p className="dim">Mỗi Page có thể kết nối với tài khoản vận chuyển riêng.</p>
+      <div className="sf-links">
       {Object.entries(carrierLabels).map(([carrier,label])=>{
         const saved=carriers.find((item)=>item.carrier===carrier);
         return <div className="bot-rule-summary" key={carrier}>
-          <div><strong>{label}</strong><small className="dim">{saved?copy("Đã lưu API token"):copy("Chưa lưu API token")}</small></div>
+          <div><strong>{label}</strong><small className="dim">{saved?copy("Đã lưu thông tin kết nối"):copy("Chưa thiết lập")}</small></div>
           <div className="faq-actions">
-            <Button onClick={()=>setConnection({carrier,saved})}>{saved?copy("Sửa kết nối"):copy("Kết nối bằng API token")}</Button>
+            <Button onClick={()=>setConnection({carrier,saved})}>{saved?copy("Sửa kết nối"):copy("Thiết lập kết nối")}</Button>
             {!fees?.policy&&saved&&carrier==='ghn'&&channel.purpose==='sales'&&<Button onClick={()=>setGhnSettings(saved)}>
               {saved.auto_config?copy("Tự tạo vận đơn · Đang bật"):copy("Cài tự tạo vận đơn")}
             </Button>}
@@ -204,6 +206,7 @@ function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, a
           </div>
         </div>;
       })}
+      </div>
       {carrierError&&<p className="formerror" role="alert">{copy(carrierError)}</p>}
     </section>}
     <form className="toolbar order-filters" onSubmit={(event)=>{event.preventDefault();setSearch(code.trim());setPage(1);}}>

@@ -26,45 +26,47 @@ export function FreightPanel({channel,saved,stats,onSave}){
  }
  return <form className="sc-freight" onSubmit={submit}>
   <fieldset disabled={busy}>
-   <label className="check"><input type="checkbox" checked={enabled} onChange={e=>{toggle(e.target.checked);report('')}}/> <strong>Shop quy định phí giao hàng</strong></label>
-   <p className="dim">{enabled?'Shop trả cước cho hãng. Khách chỉ trả phí đã báo khi chốt đơn.':'Đang dùng thiết lập vận chuyển cũ của Page. Bật để tách phí khách trả và cước hãng.'}</p>
+   <div className="sf-setting"><label className="check"><input type="checkbox" checked={enabled} onChange={e=>{toggle(e.target.checked);report('')}}/> <strong>Shop quy định phí giao hàng</strong></label>
+   <p className="dim">{enabled?'Shop trả cước cho hãng. Khách chỉ trả phí đã báo khi chốt đơn.':'Đang dùng thiết lập vận chuyển cũ của Page. Bật để tách phí khách trả và cước hãng.'}</p></div>
    {enabled&&<div className="sf-columns"><div className="sf-stack">
+    <h3>Phí giao hàng</h3>
     <div className="sf-grid">
-     <label>Phí khách trả<select value={p.mode} onChange={e=>update({mode:e.target.value,rules:[]})}>{Object.entries(modes).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
-     {!['free','actual'].includes(p.mode)&&<label>{zone||steps?'Phí mặc định':'Phí mỗi đơn'} (đ){numeric(p.fee,fee=>update({fee}),50000000)}</label>}
+     <label className="field">Cách tính phí<select value={p.mode} onChange={e=>update({mode:e.target.value,rules:[]})}>{Object.entries(modes).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
+     {!['free','actual'].includes(p.mode)&&<label className="field">{zone||steps?'Phí mặc định':'Phí mỗi đơn'} (đ){numeric(p.fee,fee=>update({fee}),50000000)}</label>}
     </div>
     {(zone||steps)&&<div className="sf-stack">
      {p.rules.map((r,i)=><div key={i} className="sf-rule">
-      <label>{zone?'Tỉnh, thành':'Từ (đ)'}{zone?<input required value={r.key} onChange={e=>editRule(i,{key:e.target.value})}/>:numeric(r.key,key=>editRule(i,{key}),1000000000,1)}</label>
-      <label>Phí (đ){numeric(r.fee,fee=>editRule(i,{fee}),50000000)}</label>
+      <label className="field">{zone?'Tỉnh, thành':'Từ (đ)'}{zone?<input required value={r.key} onChange={e=>editRule(i,{key:e.target.value})}/>:numeric(r.key,key=>editRule(i,{key}),1000000000,1)}</label>
+      <label className="field">Phí (đ){numeric(r.fee,fee=>editRule(i,{fee}),50000000)}</label>
       <Button aria-label={'Xóa mức '+(i+1)} onClick={()=>update({rules:p.rules.filter((_,j)=>i!==j)})}>Xóa</Button>
      </div>)}
      <Button onClick={()=>update({rules:[...p.rules,{key:'',fee:''}]})}>Thêm mức phí</Button>
     </div>}
-    {p.mode!=='free'&&<label>Miễn phí từ (đ){numeric(p.freeFrom,freeFrom=>update({freeFrom}))}<small>Nhập 0 để tắt. Ngưỡng miễn phí ưu tiên hơn các mức phí khác.</small></label>}
-    <label>Đơn vị vận chuyển<select value={p.route} onChange={e=>update({route:e.target.value,auto:false})}>{Object.entries(routes).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
+    {p.mode!=='free'&&<label className="field">Miễn phí từ (đ){numeric(p.freeFrom,freeFrom=>update({freeFrom}))}<small>Nhập 0 để tắt. Khi tiền hàng đạt mức này, khách được miễn phí giao hàng.</small></label>}
+    <h3 className="sf-divider">Giao hàng và thu hộ</h3>
+    <label className="field">Đơn vị vận chuyển<select value={p.route} onChange={e=>update({route:e.target.value,auto:false})}>{Object.entries(routes).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
     {auto&&<label className="check"><input type="checkbox" checked={p.auto} onChange={e=>update({auto:e.target.checked})}/> Tự tạo vận đơn sau khi chốt</label>}
-    <label className="check"><input type="checkbox" checked={p.cod} onChange={e=>update({cod:e.target.checked})}/> Thu hộ số tiền còn lại, gồm phí khách trả</label>
+    <label className="check"><input type="checkbox" checked={p.cod} onChange={e=>update({cod:e.target.checked})}/> Thu hộ (COD) cả tiền hàng còn lại và phí giao hàng</label>
     {!p.cod&&<small>Hãng sẽ không thu tiền. Shop tự đối chiếu thanh toán.</small>}
     {ghtk&&<div className="sf-stack"><strong>Địa chỉ lấy hàng GHTK</strong><div className="sf-grid">
-     {Object.entries({name:'Tên liên hệ',tel:'Điện thoại',address:'Số nhà, đường',ward:'Phường, xã',district:'Quận, huyện',province:'Tỉnh, thành'}).map(([key,label])=><label key={key}>{label}<input required value={p.origin[key]||''} onChange={e=>update({origin:{...p.origin,[key]:e.target.value}})}/></label>)}
+     {Object.entries({name:'Tên liên hệ',tel:'Điện thoại',address:'Số nhà, đường',ward:'Phường, xã',district:'Quận, huyện',province:'Tỉnh, thành'}).map(([key,label])=><label className="field" key={key}>{label}<input required value={p.origin[key]||''} onChange={e=>update({origin:{...p.origin,[key]:e.target.value}})}/></label>)}
     </div></div>}
     <details><summary>Kiện hàng và đồng kiểm</summary>
      <p className="dim">Khi đủ thông số từng món, cộng cân nặng và chiều cao, lấy chiều dài và rộng lớn nhất. Nếu chưa có thông số nào, dùng kiện mặc định.</p>
-     <div className="sf-grid">{Object.entries({weight:'Khối lượng (g)',length:'Dài (cm)',width:'Rộng (cm)',height:'Cao (cm)'}).map(([k,l])=><label key={k}>{l}{numeric(p.box[k],v=>update({box:{...p.box,[k]:v}}),k==='weight'?19999:200,1)}</label>)}
-     <label>Bao bì cộng thêm (g){numeric(p.wrap,wrap=>update({wrap}),5000)}</label>
-     <label>Đồng kiểm GHN<select value={p.note} onChange={e=>update({note:e.target.value})}><option value="KHONGCHOXEMHANG">Không xem</option><option value="CHOXEMHANGKHONGTHU">Xem, không thử</option><option value="CHOTHUHANG">Cho thử</option></select></label></div>
+     <div className="sf-grid">{Object.entries({weight:'Khối lượng (g)',length:'Dài (cm)',width:'Rộng (cm)',height:'Cao (cm)'}).map(([k,l])=><label className="field" key={k}>{l}{numeric(p.box[k],v=>update({box:{...p.box,[k]:v}}),k==='weight'?19999:200,1)}</label>)}
+     <label className="field">Bao bì cộng thêm (g){numeric(p.wrap,wrap=>update({wrap}),5000)}</label>
+     <label className="field">Đồng kiểm GHN<select value={p.note} onChange={e=>update({note:e.target.value})}><option value="KHONGCHOXEMHANG">Không xem</option><option value="CHOXEMHANGKHONGTHU">Xem, không thử</option><option value="CHOTHUHANG">Cho thử</option></select></label></div>
     </details>
    </div><aside className="sf-stack">
-    <strong>Xem thử đơn hàng</strong>
-    <label>Tiền hàng (đ){numeric(demo,preview)}</label>
-    {zone&&<label>Khu vực<select value={place} onChange={e=>choose(e.target.value)}><option value="">Khu vực khác</option>{p.rules.map((r,i)=><option key={i}>{r.key}</option>)}</select></label>}
+    <h3>Xem thử đơn hàng</h3>
+    <label className="field">Tiền hàng (đ){numeric(demo,preview)}</label>
+    {zone&&<label className="field">Khu vực<select value={place} onChange={e=>choose(e.target.value)}><option value="">Khu vực khác</option>{p.rules.map((r,i)=><option key={i}>{r.key}</option>)}</select></label>}
     <div aria-live="polite"><p>Phí giao hàng <b>{charge===null?'Chờ hãng':charge===''?'Chưa nhập':money(charge)}</b></p>
      <p>Tổng khách trả <b>{typeof charge==='number'&&demo!==''?money(demo+charge):'—'}</b></p></div>
-    <small>Cước hãng được theo dõi riêng. Không thu thêm cước lúc giao.</small>
+    <small>Shop thanh toán cước cho hãng. Khách chỉ trả tổng tiền hiển thị ở trên.</small>
    </aside></div>}
    {error&&<p role="alert" className="formerror">{error}</p>}{notice&&<p role="status">{notice}</p>}
-   <Button type="submit" variant="primary">{busy?'Đang lưu…':'Lưu chính sách phí'}</Button>
+   <div className="sf-save"><Button type="submit" variant="primary">{busy?'Đang lưu…':'Lưu chính sách phí'}</Button></div>
   </fieldset>
   {stats&&<details><summary>Đối soát · {stats.orders} đơn đã có cước</summary>
    <p>Phí thu khách {money(stats.charged)} · Cước hãng {money(stats.cost)} · Chênh lệch {money(stats.charged-stats.cost)}</p>
@@ -75,7 +77,7 @@ export function FreightPanel({channel,saved,stats,onSave}){
 export function FreightInfo({order,owner}){
  const q=order.freight;if(!q)return null;
  const s=order.shipment;
- return <div className="sc-freight"><strong>{routes[q.carrier]||q.carrier}</strong>
+ return <div className="sc-freight sf-info"><strong>{routes[q.carrier]||q.carrier}</strong>
    {s&&(s.senderPays===false||s.cod!=null&&s.cod!==q.cod)&&<p role="alert">Kiểm tra lại bên trả cước và tiền thu hộ với hãng trước khi giao.</p>}
   <p>Phí khách trả {money(q.fee)} · Tổng {money(q.total)} · Đã trả {money(q.paid)} · COD {money(q.cod)}</p>
   {owner&&<small>Cước hãng {s?.fee!=null&&!s.feePending&&!s.feeKind?money(s.fee)+' · Chênh lệch '+money(q.fee-s.fee):'chưa đối soát'}{q.cost!=null?' · Báo giá ban đầu '+money(q.cost):''}</small>}
