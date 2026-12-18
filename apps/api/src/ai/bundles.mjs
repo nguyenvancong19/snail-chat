@@ -83,21 +83,52 @@ function rank(lines,s){
 // a name, but may never supply a missing line, size or quantity.
 function listedCart(text,products,previous){
  const raw=norm(text).replace(/[\u200b-\u200d\ufeff]/g,'').trim();
- // A separate Messenger bubble can be a checkout instruction rather than a product.
- const intro=/^(?:(?:vay|da|ok|shop oi)\s+)?(?:(?:em|anh|chi|minh|toi)\s+)?(?:chot|lay|mua|dat hang|len don)(?:\s+(?:cho|giup))?(?:\s+(?:em|anh|chi|minh|toi))?(?:\s+(?:bo|set|combo|don|cac mon|nhung mon|phuong an)(?:\s+(?:nay|do|sau|tren|so [123]|[123]))?)?(?:\s+(?:nhe|nha|a))?[\s:,.!\-]+(?=\d+\s)/;
- const input=raw.replace(intro,'');
- const explicit=input!==raw;
- const parts=input.split(/(?:[\n;,]+|\s+(?:va|voi|\+)\s+)(?=\s*\d+\s)/).map(x=>x.trim()).filter(Boolean);
- const sizeRows=parts.filter(x=>/^\d+\s/.test(x)&&/\b(?:size|sz|co)\s*[:=]?\s*[a-z0-9]/.test(x));
- if(!sizeRows.length&&!(explicit&&parts.length>=2))return null;
- if(parts.length<2&&!explicit)return null;
- const s=clean(text);
- if(/[?|]/.test(text)||/\b(?:tu van|goi y|bao gia|bao nhieu|con hang|co khong|khong|chua|ko|huy|neu|tham khao|can nhac|doi tra|hoi thu|hay la|hoac|so sanh|xin anh|gui hinh|phi ship)\b/.test(s))return null;
- if(!parts.every(x=>/^\d+\s/.test(x))){
-   if(sizeRows.length&&/\b(?:chot|lay|dat hang|mua)\b/.test(s))return reply('Bạn xác nhận giúp shop mã, số lượng và size từng món muốn chốt nhé.');
-   return null;
+ // Treat purchase instructions, item rows and the declared count separately.
+ // Never resolve a correction by filling missing items from an old offer.
+ const purchase=/^(?:(?:da|vay|ok|shop oi) )*(?:(?:em|anh|chi|minh|toi) )?(?:(?:muon|chi|xin) )*(?:chot|lay|mua|dat hang|len don)(?: (?:cho|giup))?(?: (?:em|anh|chi|minh|toi))?(?: (?:dung|chi))?/;
+ const counted=/^(\d{1,2}|mot|hai|ba|bon|nam|sau|bay|tam|chin|muoi) (?:san pham|mon|cai|mau|sp|thu)(?: (?:kia|tren|nay|do|vua roi|sau|thoi|nhe|nha|a))*$/;
+ const parts=[],other=[],counts=[];
+ let explicit=false;
+ for(const fragment of raw.split(/(?:[\n;]+|,\s*(?=(?:va |voi )?\d+\s)|\s+(?:va|voi|\+)\s+(?=\d+\s))/)){
+  let row=fragment.trim().replace(/^(?:voi|va|\+)\s+(?=\d+\s)/,'');
+  if(!row)continue;
+  const line=clean(row);
+  const head=purchase.exec(clean(row.replace(/^khong\s*[,!:.–-]\s*/,'')));
+  if(head&&!/^khong\s+(?:chot|muon|mua|lay|dat)/.test(row)){
+   const tail=head.input.slice(head[0].length).trim();
+   const count=counted.exec(tail);
+   if(count){
+    counts.push(Number(count[1])||['','mot','hai','ba','bon','nam','sau','bay','tam','chin','muoi'].indexOf(count[1]));
+    explicit=true;
+    continue;
+   }
+   if(/^(?:(?:bo|set|combo|don|cac mon|nhung mon|phuong an)(?: (?:nay|do|sau|tren|so [123]|[123]))?)?(?: nhe| nha| a)?$/.test(tail)){
+    explicit=true;
+    continue;
+   }
+   if(/^\d+ /.test(tail)&&!/^khong\b/.test(line)){
+    row=row.slice(row.search(/\d/));
+    explicit=true;
+   }
+  }
+  if(/^\d+\s/.test(row))parts.push(row);
+  else if(!/^(?:shop oi|da|ok|nhe|cam on shop)$/.test(line))other.push(line);
  }
+ const sizeRows=parts.filter(x=>/\b(?:size|sz|co)\s*[:=]?\s*[a-z0-9]/.test(x));
  const clarify=msg=>reply(msg);
+ const askList=()=>clarify('Bạn gửi giúp shop danh sách chính xác các món cần chốt, kèm số lượng và size nếu có nhé.');
+ if(!parts.length){
+  if(counts.length)return askList();
+  return null;
+ }
+ if(!explicit&&!sizeRows.length)return null;
+ if(!explicit&&parts.length===1&&!previous?.sets?.length)return null;
+ if(/[?？|]/.test(raw)||other.length||/\b(?:khong|chua|ko|huy|neu|tham khao|can nhac|doi tra|hoi thu|hay la|hoac|so sanh)\b/.test(clean(parts.join(' ')))){
+  if(!explicit&&/\b(?:tu van|goi y|ngan sach)\b/.test(clean(raw)))return null;
+  return askList();
+ }
+ if(!explicit&&parts.length===1)return clarify('Bạn muốn chỉ lấy món vừa gửi hay đang bổ sung size cho một món trong bộ ạ?');
+ if(counts.some(n=>n!==parts.length))return clarify('Shop nhận được '+parts.length+' dòng sản phẩm. Bạn kiểm tra lại số món muốn chốt giúp shop nhé.');
  if(parts.length>12)return clarify('Shop hỗ trợ tối đa 12 mã mỗi đơn. Bạn tách danh sách giúp shop nhé.');
  const sets=Array.isArray(previous?.sets)?previous.sets:[];
  const priorSet=sets[(previous?.selected??(sets.length===1?1:0))-1];
