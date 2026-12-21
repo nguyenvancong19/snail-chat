@@ -29,7 +29,7 @@ test('ordinary checkout phrases use the same selected cart',async()=>{
    assert.notEqual((await ask(t))?.action,'buy');
  }
 });
-import {activeCart,cartSnapshot,requestedToolOrder,modelPurchase} from '../apps/api/src/ai/sales-tools.mjs';
+import {activeCart,cartSnapshot,requestedToolOrder,modelPurchase,cartPrompt} from '../apps/api/src/ai/sales-tools.mjs';
 test('checkout tool requires evidence and the exact selection',()=>{
  const call={action:'buy',tool:'checkout',stage:'checkout',items:quote.bundle.sets[0]};
  const use=(t,c=call)=>requestedToolOrder(t,c,quote.bundle,products);
@@ -80,4 +80,59 @@ test('choosing plan and specifying sizes without checkout creates a selection on
  assert.equal(result.action,'reply');
  assert.equal(result.bundle.selected,1);
  assert.ok(result.bundle.cartAt);
+});
+
+const sizeProducts=[
+ {sku:'QA101',name:'Quần âu nam đen ống đứng',price:329000,in_stock:true,size_stock:{29:4,30:8,32:0}},
+ {sku:'SM101',name:'Áo sơ mi nam trắng dài tay',price:249000,in_stock:true,size_stock:{L:6,M:0,XL:2}}
+];
+const sizeOffer={sets:[sizeProducts.map(({sku,name,price})=>({sku,name,quantity:1,price}))],cap:{max:1500000,min:0}};
+const sizeAsk=(text,previous)=>advise({text,previous,products:sizeProducts});
+
+test('Demo3: independent SKU/type + size clauses with filler words',async()=>{
+ const pending=await sizeAsk('chốt cho tôi PA 1 nhé',sizeOffer);
+ assert.equal(pending.action,'reply');
+ assert.ok(pending.bundle.checkoutPending);
+ for(const text of [
+  'quần thì lấy cho tôi size 30 còn áo thì lấy tôi size L',
+  'QA101 lấy tôi size 30 còn SM101 lấy tôi size L',
+  'QA101 thì lấy cho em cỡ 30, SM101 lấy mình sz L',
+  'áo thì lấy cho tôi size L; quần thì lấy cho tôi size 30',
+  'QA101 lấy tôi size 30\nSM101 lấy tôi size L',
+  'QA101 lấy tôi size 30 và áo thì lấy mình size L'
+ ]){
+  const result=await sizeAsk(text,pending.bundle);
+  assert.equal(result.action,'buy',text);
+  assert.deepEqual(result.items.map(({sku,size})=>[sku,size]),[['QA101','30'],['SM101','L']],text);
+ }
+});
+
+test('Demo3: third response is parsed before handoff; unresolved sizes still hit limit',async()=>{
+ const first=await sizeAsk('chốt PA 1',sizeOffer);
+ const asked=cartPrompt(first,null);
+ const second=await sizeAsk('quần size 32 còn áo size M',asked.bundle);
+ // Keep the two prior clarification attempts for the same missing SKUs.
+ const two={...asked.bundle,prompt_count:2};
+ const valid=await sizeAsk('QA101 lấy tôi size 30 còn SM101 lấy tôi size L',two);
+ assert.equal(valid.action,'buy');
+ assert.deepEqual(valid.items.map(l=>l.size),['30','L']);
+ assert.equal(valid.cartState?.prompt_count,0);
+ const incomplete=await sizeAsk('quần size 30',two);
+ assert.equal(incomplete.action,'reply');
+ assert.equal(incomplete.bundle.sets[0][0].size,'30');
+ assert.equal(cartPrompt(incomplete,two).bundle.prompt_count,1);
+ const unclear=await sizeAsk('quần size 99 còn áo size 99',two);
+ assert.notEqual(unclear.action,'buy');
+ assert.equal(cartPrompt(unclear,two).action,'handoff');
+ assert.notEqual(second.action,'buy');
+ for(const text of [
+  'QA101 size 30 còn QA101 size 29 còn SM101 size L',
+  'ZZ999 quần size 30 còn SM101 size L',
+  'QA101 size 30 còn SM101 size M',
+  'QA101 size 30 còn SM101 size L, chưa chốt'
+ ])assert.notEqual((await sizeAsk(text,two))?.action,'buy',text);
+ const extra={...sizeProducts[1],sku:'SM102',name:'Áo sơ mi xanh'};
+ const mixed={...two,sets:[[...two.sets[0],{sku:extra.sku,name:extra.name,quantity:1,price:extra.price}]]};
+ assert.notEqual((await advise({text:'quần size 30 còn áo size L',previous:mixed,products:[...sizeProducts,extra]}))?.action,'buy');
+
 });

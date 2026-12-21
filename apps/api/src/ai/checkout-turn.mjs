@@ -1,7 +1,7 @@
 import {outstanding} from '../orders/amendments.mjs';
 import {all,get,run} from '../db/store.mjs';
 import {canonicalPhone,deliveryParts,orderCommand,orderReply} from '../orders/order-flow.mjs';
-import {selectedCart, selectedPurchase} from './bundles.mjs';
+import {selectedCart, selectedPurchase, resumeSizeCheckout} from './bundles.mjs';
 import {salesTools} from './sales-tools.mjs';
 export {activeCart,cartSnapshot,cartPrompt} from './sales-tools.mjs';
 
@@ -103,6 +103,13 @@ export async function checkoutTurn(text,bundle,proposal,{current,catalog,submit,
      }
      else if(paste?.action==='buy')proposal=paste;
      else if(paste)return paste;
+   }
+   // Resolve a reply to the outstanding size prompt before any retry/handoff
+   // logic or model call. A complete answer proceeds straight to the draft writer.
+   if(!proposal&&!d&&lines&&bundle.checkoutPending&&command?.kind!=='buy'){
+     const checked=resumeSizeCheckout(request,bundle,await catalog(lines.map(l=>l.sku)));
+     if(checked?.action==='buy')proposal=checked;
+     else if(checked)return checked;
    }
    let purchase;
    const choice=selectedPurchase(request);

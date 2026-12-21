@@ -292,5 +292,57 @@ assert.equal((await draftFor('14')).freight.total,1307000);
  assert.ok((await get("SELECT agent_resume_at FROM messenger_contacts WHERE sender_id='18'")).agent_resume_at>now);
  console.log('PASS bounded repeated missing-field prompts, handoff, draft retained');
 }
+// Demo3 production regression. Use real catalog rows and the same worker batching
+// and draft transaction as the Messenger entry point; no LLM is needed for size selection.
+for(const [sender,response,repeat] of [
+ ['19','quần thì lấy cho tôi size 30 còn áo thì lấy tôi size L',false],
+ ['20','QA101 lấy tôi size 30 còn SM101 lấy tôi size L',true]
+]){
+ global.testModel={action:'reply',stage:'consult',groups:['ao so mi','quan au'],reply:'Với ngân sách 1tr5, mình chọn bộ công sở nhé.'};
+ await turn(sender,'tôi có 1tr5, tư vấn bộ công sở');
+ global.testModel=null;
+ assert.match(await turn(sender,'chốt cho tôi pa 1 nhé'),/chọn size/iu);
+ const snapshot=async()=>(await get("SELECT active_cart FROM messenger_contacts WHERE sender_id=$1",sender)).active_cart;
+ let active=await snapshot();
+ assert.equal(active.state.checkoutPending,true);
+ assert.equal(active.state.prompt_count,1);
+ assert.deepEqual(active.state.sets[0].map(l=>l.sku).sort(),['QA101','SM101']);
+ assert.equal(await draftFor(sender),undefined);
+ if(repeat){
+   assert.match(await turn(sender,'QA101 size 99 còn SM101 size 99'),/size/iu);
+   active=await snapshot();
+   assert.equal(active.state.prompt_count,2);
+   assert.equal(await draftFor(sender),undefined);
+ }
+ expectDraftBeforeSend=sender;
+ const answer=await turn(sender,response);
+ expectDraftBeforeSend=null;
+ assert.match(answer,/họ tên|điện thoại|địa chỉ/iu);
+ assert.doesNotMatch(answer,/chọn size|hỏi hai lần/iu);
+ const draft=await draftFor(sender);
+ assert.ok(draft);
+ assert.deepEqual(draft.items.map(l=>[l.sku,l.size]).sort(),[['QA101','30'],['SM101','L']]);
+ assert.ok((await get("SELECT agent_resume_at FROM messenger_contacts WHERE sender_id=$1",sender)).agent_resume_at<=now);
+ assert.equal(await snapshot(),null);
+ console.log('PASS Demo3 size clauses, prompt_count '+(repeat?'2 -> checkout':'1 -> checkout')+', draft persisted before reply, no handoff');
+}
+{
+ const sender='21';
+ global.testModel={action:'reply',stage:'consult',groups:['ao so mi','quan au'],reply:'Với ngân sách 1tr5, mình chọn bộ công sở nhé.'};
+ await turn(sender,'tôi có 1tr5, tư vấn bộ công sở');
+ global.testModel=null;
+ await turn(sender,'chốt cho tôi PA 1 nhé');
+ await turn(sender,'QA101 size 99 còn SM101 size 99');
+ const count=sent.length;
+ await push(sender,'QA101 size 99 còn SM101 size 99');
+ now+=13500;await tick();
+ assert.equal(sent.length,count,'do not send a third identical missing-size prompt');
+ assert.equal(await draftFor(sender),undefined);
+ const last=await get("SELECT status,reply_error FROM inbox_messages WHERE sender_id=$1 ORDER BY created DESC LIMIT 1",sender);
+ assert.equal(last.status,'review');
+ assert.match(last.reply_error,/Đã hỏi hai lần/);
+ assert.ok((await get("SELECT agent_resume_at FROM messenger_contacts WHERE sender_id=$1",sender)).agent_resume_at>now);
+ console.log('PASS Demo3 unresolved third size response still hands off without creating draft');
+}
 await db.close();
 console.log('PASS checkout, amendments, split details, disabled memory, isolation');
