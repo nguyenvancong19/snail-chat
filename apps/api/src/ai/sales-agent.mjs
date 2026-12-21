@@ -1,3 +1,4 @@
+import {budgetContext,protectBudgetReferences} from './budget-context.mjs';
 import {dialogueContext,dialogueInstruction,opening,recentTurn} from './dialogue.mjs';
 import {conciseReply} from './message-batch.mjs';
 import {photoRequest} from './product-photos.mjs';
@@ -138,6 +139,7 @@ export async function runSalesAgent(channel,policy,text,{recentReplies=[],contex
   const salesPage=channel.page_purpose==='sales';
   const comment=policy.unifiedAgent&&type==='comment';
   const normalized=words(text);
+  const customerBudget=salesPage&&type==='message'&&policy.unifiedAgent?budgetContext(text):null;
   if(comment&&declinesMessage(normalized))return {action:'ignore'};
   const config=await activeAiConfig();
   const interactive=salesPage&&type==='message'&&policy.unifiedAgent;
@@ -273,6 +275,7 @@ export async function runSalesAgent(channel,policy,text,{recentReplies=[],contex
       description:relevantExcerpt(description??'',terms,prioritySkus.has(sku)||index<4?1200:100)}));
 
   const input=JSON.stringify({
+    ...(customerBudget?{customerBudget}:{}),
     ...(interactive?{...session,suggestionAvailable:!!suggestion}:{}),
     handbook:relevantExcerpt(cleanGuide(handbook),terms,2200),
     trainingDocuments:documents.map(({id,filename,purpose,content})=>({filename,purpose,
@@ -309,7 +312,16 @@ export async function runSalesAgent(channel,policy,text,{recentReplies=[],contex
     const order=requestedToolOrder(text,result,bundle,products);
     return order?withFees(order):{action:'reply',reply:'Bạn muốn đặt toàn bộ giỏ vừa chọn hay điều chỉnh món nào ạ?'};
   }
-  if(result?.action==='reply'&&result.tool==='recommend'&&result.stage==='consult'&&suggestion)return suggestion;
+  // The consultation tool already validated these lines against this Page's catalog.
+  // Missing metadata must not discard its result or reintroduce model-written totals.
+  function recommendation(draft,fallback=false){
+    if(!suggestion||draft?.action!=='reply'||
+       draft.tool&&draft.tool!=='recommend'||['select','checkout','support','other'].includes(draft.stage))return null;
+    if(draft.tool!=='recommend'&&draft.stage!=='consult'&&!fallback)return null;
+    return {...suggestion,repairs:calls-1,...(fallback?{reasonCode:'recommendation_fallback'}:{})};
+  }
+  const recommended=recommendation(result);
+  if(recommended)return recommended;
   if(result?.action==='reply'&&result.tool==='total'&&result.stage==='quote'&&session.selectedCart.length&&!direct.some(p=>!session.selectedCart.some(l=>l.sku===p.sku))){
     const total=await tools.total();
     if(total){
@@ -325,9 +337,13 @@ export async function runSalesAgent(channel,policy,text,{recentReplies=[],contex
   const discovery=result?.stage==='discover'&&['buy','photos','reply'].includes(result.action);
   const canRepair=result?.action==='reply'||discovery;
   for(let attempt=0;attempt<2;attempt++){
-    const inappropriate=discovery&&(result?.action!=='reply'||result.sku||result.items?.length||result.reply?.includes?.('{{'));
+    const inappropriate=discovery&&(result?.action!=='reply'||result.sku||result.items?.length||/\{\{(?!(?:customer_name|customer_budget)\}\})/.test(result.reply??''));
     const outcome=inappropriate?handoff('Khách chưa chọn sản phẩm.'):await validate(result);
     if(!canRepair||!['reply','handoff'].includes(outcome.action))return outcome;
+    if(outcome.action==='handoff'){
+      const safe=recommendation(result,true);
+      if(safe)return safe;
+    }
     const reply=outcome.action==='reply'&&avoidRepeat?conciseReply(outcome.reply,recentReplies,text,outcome.shopAddress):outcome.reply;
     const duplicate=outcome.action==='reply'&&!reply;
     if(outcome.action==='reply'&&!duplicate){
@@ -344,8 +360,10 @@ export async function runSalesAgent(channel,policy,text,{recentReplies=[],contex
     if(!reason)return outcome;
     try{
       const revised=await generate(instruction+' Bản nháp bị từ chối. '+reason+
-        ' Chỉ sửa lời thoại bằng action reply, không tạo đơn hay gọi công cụ. Không viết số tiền. Nếu chưa rõ nhu cầu, hỏi ngắn gọn một câu.'+
+        ' Chỉ sửa lời thoại bằng action reply. Không tạo đơn hoặc dùng checkout. Nếu cần tư vấn và suggestionAvailable là true, có thể dùng tool recommend để lấy giá đã tính. Khi chỉ nhắc ngân sách khách dùng {{customer_budget}}. Không tự viết giá hoặc tổng tiền. Nếu chưa rõ nhu cầu, hỏi ngắn gọn một câu.'+
         (discovery?' Khách chưa chọn món, không gắn SKU.':''));
+      const repaired=recommendation(revised);
+      if(repaired)return repaired;
       if(revised?.action!=='reply'||revised.tool)return {...handoff('Không có bản sửa hợp lệ. Nhân viên kiểm tra giúp khách.'),reasonCode:'repair_invalid',repairs:1};
       result=discovery?{...revised,stage:'discover'}:revised;
     }catch{return {...handoff('Không thể hoàn tất bản sửa.'),reasonCode:'repair_failed',repairs:1};}
@@ -447,7 +465,8 @@ export async function runSalesAgent(channel,policy,text,{recentReplies=[],contex
     if(!['public','private','both'].includes(route))return handoff('Agent chưa chọn được kênh phản hồi.');
     let reply=typeof result.reply==='string'?result.reply.trim():'';
     if(!reply||reply.length>1000)return handoff('Model trả câu trả lời trống hoặc vượt giới hạn.');
-    if(interactive&&result.stage==='discover'&&/\{\{(?!customer_name\}\})|\d/.test(reply))return handoff('Chỉ hỏi nhu cầu hiện tại, bỏ số liệu cũ.');
+    reply=protectBudgetReferences(reply,customerBudget);
+    if(interactive&&result.stage==='discover'&&/\{\{(?!(?:customer_name|customer_budget)\}\})|\d/.test(reply))return handoff('Chỉ hỏi nhu cầu hiện tại, bỏ số liệu cũ.');
     // Preserve model wording when its literal price agrees with the current catalog.
     if(product&&!productContext?.unknownSku&&(!referenced.length||referenced.includes(product.sku))){
       reply=reply.replace(/(?<![\d.,])(\d{1,3}(?:[., ]\d{3})+|\d+)\s*(vnđ|vnd|đ|₫|k)(?![\p{L}\d])/giu,(literal,amount,unit)=>{
@@ -465,7 +484,7 @@ export async function runSalesAgent(channel,policy,text,{recentReplies=[],contex
     const values=product?productValues(product):{};
     if(route==='public'&&type==='comment'&&policy.unifiedAgent&&
       /[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:\+?\d[ .()-]*){8,}/i.test(reply))return {action:'handoff'};
-    const rendered=reply.replace(/\{\{customer_name\}\}/g,()=>customerName||'bạn').replace(/\{\{(price|stock|shipping|free|refund|returns|warranty|hours|address|contact|offer)\}\}/g,(placeholder,key)=>values[key]??facts[key]??placeholder);
+    const rendered=reply.replace(/\{\{customer_name\}\}/g,()=>customerName||'bạn').replace(/\{\{(price|stock|shipping|free|refund|returns|warranty|hours|address|contact|offer|customer_budget)\}\}/g,(placeholder,key)=>key==='customer_budget'?customerBudget?.label??placeholder:values[key]??facts[key]??placeholder);
     return /\{\{/.test(rendered)||rendered.length>1000?handoff('Câu trả lời chứa trường dữ liệu chưa có hoặc vượt giới hạn.'):{action:result.action,reply:rendered,route,...(batchMessages?{shopAddress:facts.address}:{}),...(product?{sku:product.sku}:{})};
   }
 }

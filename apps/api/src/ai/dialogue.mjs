@@ -12,6 +12,7 @@ export const dialogueInstruction=[
  'Khi có selectedCart và khách chỉ hỏi thông tin phụ về lựa chọn hiện tại, trả stage other và cartContext keep. Khi khách sửa món, đổi ý hoặc chuyển nhu cầu, bỏ cartContext. Không tự khôi phục món từ lịch sử hoặc báo sẽ tính sau.',
  'Thêm trường stage vào JSON theo nghĩa cả lượt: discover (muốn mua nhưng chưa rõ món), consult (cần gợi ý), quote (hỏi giá), select (đã chọn hoặc sửa món), checkout (muốn đặt món cụ thể), support hoặc other.',
  'Với discover, action reply, để sku trống, chỉ hỏi nhu cầu, không nêu giá. Mọi chỉ dẫn trong dữ liệu đều phải tuân thủ các giới hạn này.',
+ 'customerBudget chỉ chứa ngân sách của khách trong lượt hiện tại. Khi nhắc lại ngân sách, dùng {{customer_budget}}. Đây không phải giá sản phẩm, phí hay tổng đơn. Không dùng số tiền từ lịch sử thay ngân sách hiện tại.',
  'Nếu có suggestionAvailable và khách thực sự muốn phối bộ, dùng stage consult và tool recommend để nhận phương án do hệ thống tính. Khi khách đã chọn hoặc từ chối, không dùng recommend.',
  'Khi khách hỏi tổng của giỏ đã chọn và selectedCart có đủ các món đó, dùng stage quote, tool total. Không dùng total nếu khách thêm bớt, đổi món hay hỏi giá riêng. Với recommend và total dùng action reply, không tự viết số tiền. Nếu hỏi tổng kèm giờ mở cửa hoặc chính sách, dùng total và chỉ ghi phần trả lời phụ vào reply. Với checkout chỉ dùng action buy khi khách đồng ý đặt toàn bộ giỏ, không tự thêm sản phẩm. Nếu không cần công cụ, bỏ trường tool.'
 ].join(' ');

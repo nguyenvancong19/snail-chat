@@ -215,5 +215,21 @@ assert.equal((await draftFor('14')).freight.total,1307000);
  assert.doesNotMatch(await next.handle(confirm),/Đã mô phỏng/);
  assert.equal(await snapshot(),before);
 }
+// Screenshot regression through the batched worker and separate cart snapshot.
+{
+ const before=JSON.stringify(await Promise.all(['order_drafts','shop_orders','catalog_products'].map(t=>all('select * from '+t))));
+ global.testModel={action:'reply',stage:'consult',reply:'Với ngân sách 1tr5, mình thích kiểu nào ạ?'};
+ const answer=await turn('15','tôi có 1tr5, tư vấn cho tôi vài bộ quần áo công sở đi');
+ global.testModel=null;
+ assert.match(answer,/Phương án 1/);
+ assert.doesNotMatch(answer,/chưa xác minh|9\.999\.999/);
+ const contact=await get("SELECT active_cart FROM messenger_contacts WHERE channel_id='a' AND sender_id='15'");
+ assert.ok(contact.active_cart?.state?.sets?.length);
+ assert.ok(!contact.active_cart.state.cartAt);
+ for(const lines of contact.active_cart.state.sets)assert.ok(lines.reduce((sum,l)=>sum+l.price*l.quantity,0)<=1500000);
+ const after=JSON.stringify(await Promise.all(['order_drafts','shop_orders','catalog_products'].map(t=>all('select * from '+t))));
+ assert.equal(after,before);
+ console.log('PASS budget recommendation through batch, saved offers, no checkout or stock changes');
+}
 await db.close();
 console.log('PASS checkout, amendments, split details, disabled memory, isolation');
