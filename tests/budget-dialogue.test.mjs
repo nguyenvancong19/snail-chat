@@ -52,9 +52,9 @@ test('one repair may request a read-only recommendation',async()=>{
  verified(result);assert.equal(inputs.length,2);assert.equal(result.repairs,1);
 });
 test('budget acknowledgement renders only the current customer amount',async()=>{
- const text='tài chính của tôi 1tr5';
- for(const answer of ['Với ngân sách 1tr5 của bạn, bạn muốn tìm món nào ạ?', 'Với ngân sách {{customer_budget}}, bạn muốn tìm món nào ạ?']){
-  const result=await run(text,[reply(answer,'discover')],{docs:disabled});
+ for(const amount of ['1tr5','1.5tr','1.500.000đ','{{customer_budget}}']){
+  const answer='Với ngân sách '+amount+' của bạn, bạn muốn tìm món nào ạ?';
+  const result=await run('tài chính của tôi 1tr5',[reply(answer,'discover')],{docs:disabled});
   assert.equal(result.action,'reply');assert.match(result.reply,/1\.500\.000đ/);
   assert.doesNotMatch(result.reply,/\{\{|chưa xác minh/);assert.equal(inputs.length,1);
   assert.equal(inputs[0].input.customerBudget.max,1500000);
@@ -112,4 +112,12 @@ test('a recommendation never authorizes checkout, including on repair',async()=>
 test('wrong metadata cannot publish an unsafe price when a safe recommendation exists',async()=>{
  const result=await run(query,[{action:'reply',reply:'Tổng bộ này 999.000đ'}]);
  verified(result);assert.equal(inputs.length,1);assert.equal(result.reasonCode,'recommendation_fallback');
+});
+
+
+test('model cannot ask for delivery to place an order without a verified draft',async()=>{
+ const answer=reply('Bạn gửi địa chỉ để shop lên đơn nhé.','other');
+ const result=await run('Mình đang xem mẫu', [answer,answer]);
+ assert.equal(result.action,'handoff');
+ assert.match(result.reason,/chưa có xác nhận/);
 });

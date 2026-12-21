@@ -8,6 +8,7 @@ export {activeCart,cartSnapshot,cartPrompt} from './sales-tools.mjs';
 const fold=s=>s.toLowerCase().normalize('NFD').replace(/\p{M}/gu,'').replaceAll('đ','d');
 const labels={name:'họ tên người nhận',phone:'số điện thoại',address:'địa chỉ giao hàng',carrier:'hãng giao hàng (GHN hoặc GHTK)'};
 const namePattern=/^[\p{L}][\p{L} .'-]{1,99}$/u;
+const deliveryKey='delivery_fields';
 const street=/^(?:gửi về|gui ve|giao đến|giao tới|giao về|ship về|địa chỉ(?: nhận hàng)?|dia chi)(?:\s*[:,-]\s*|\s+)(.+)$/iu;
 
 // Unknown phrases stay with the conversation agent. Do not turn questions
@@ -17,7 +18,10 @@ export function splitDelivery(text){
  let invalid=false;
  const put=(key,value)=>{
    value=value?.trim();
-   if(key==='phone')value=canonicalPhone(value);
+   if(key==='phone'){
+     const phone=canonicalPhone(value);
+     value=/^0[35789]\d{8}$/.test(phone)?phone:null;
+   }
    if(key==='carrier')value=value?.toLowerCase();
    if(!value||key==='name'&&!namePattern.test(value)||
       key==='carrier'&&!['ghn','ghtk'].includes(value)||
@@ -80,21 +84,21 @@ export async function checkoutTurn(text,bundle,proposal,{current,catalog,submit,
    const inferred={};
    const keep=[];
    for(const row of remaining){
-     if(!parts.name&&(!prior.name||fold(row)===fold(prior.name))&&!inferred.name&&/^[\p{L}]+(?: +[\p{L}]+){1,5}$/u.test(row)&&!deliveryParts([row])?.address&&
-        !/\b(shop|chot|huy|mua|ao|quan|dat|lay|them|doi|khong|xin chao|gia|tong|cam on|len don|san pham|duoc|yes|ok|vang|chua|dung|gui|thong tin)\b/.test(fold(row)))
+     if(!parts.name&&(!prior.name||fold(row)===fold(prior.name))&&!inferred.name&&/^[\p{L}]+(?: +[\p{L}]+){1,4}$/u.test(row)&&!deliveryParts([row])?.address&&
+        !/\b(shop|chot|huy|mua|ao|quan|dat|lay|them|doi|khong|xin chao|gia|tong|cam on|len don|san pham|duoc|yes|ok|vang|chua|dung|gui|thong tin|tu van|ship|bao lau|khi nao|giao hang|mo cua|con hang)\b/.test(fold(row)))
        inferred.name=row;
      else if(!parts.address&&(!prior.address||fold(row)===fold(prior.address))&&!inferred.address&&deliveryParts([row])?.address&&row.length<=350&&!/(size|×|\d{9})/i.test(row)&&!/\b(?:chot|lay|mua|them|doi|pa|phuong an|bao gia)\b/.test(fold(row)))
        inferred.address=deliveryParts([row]).address;
      else keep.push(row);
    }
-   if(((d||recoverable)&&!keep.length)||selectedPurchase(keep.join('\n'))){
+   if(d||(recoverable&&!keep.length)||selectedPurchase(keep.join('\n'))){
      Object.assign(parts,inferred);
      remaining.splice(0,remaining.length,...keep);
    }
  }
- if(invalid)return 'Bạn kiểm tra lại thông tin nhận hàng giúp shop nhé. Có thể gửi riêng từng mục hoặc gửi Họ tên | Số điện thoại | Địa chỉ.';
+ if(invalid&&!d&&!lines)return 'Bạn kiểm tra lại thông tin nhận hàng giúp shop nhé.';
  const hasDetails=Object.keys(parts).length>0;
- if(!hasDetails&&!remaining.length)return null;
+ if(!hasDetails&&!remaining.length&&!invalid)return null;
  if(!d&&lines&&bundle?.draftCode&&(hasDetails||selectedPurchase(remaining.join('\n')))&&!await canRecover(bundle.draftCode))
    return {action:'handoff',reasonCode:'draft_conflict',reason:'Đơn trước có thể đã được xác nhận. Nhân viên kiểm tra lại để không tạo đơn trùng.'};
  // A persisted checkout intent is required; a mere recommendation or a stale
@@ -142,13 +146,14 @@ export async function checkoutTurn(text,bundle,proposal,{current,catalog,submit,
    }
    if(proposal)purchase={...proposal,kind:'buy',natural:true};
    else if(command?.kind==='buy')purchase=command;
-   else if(lines&&choice){
+   else if(!d&&lines&&choice){
      const products=await catalog(lines.map(l=>l.sku));
      const checked=salesTools(products,bundle).checkout(choice.count);
      if(checked.action!=='buy')return checked;
      purchase={kind:'buy',items:checked.items};
    }else if(!d||!choice){
-     return hasDetails?'Bạn muốn đặt những món nào ạ? Shop cần xác định giỏ trước khi nhận thông tin giao hàng.':null;
+     if(!d)return hasDetails?(lines?'Bạn xác nhận chốt giỏ đã chọn để shop tiếp tục nhận thông tin giao hàng nhé.':'Bạn muốn đặt những món nào ạ? Shop cần xác định giỏ trước khi nhận thông tin giao hàng.'):null;
+     if(!hasDetails&&/\b(?:huy|doi|them|bot|thay|mua|tu van|goi y|bao gia|xem|tra cuu|sua don|ship|bao lau|khi nao|mo cua|con hang)\b/.test(fold(request)))return null;
    }
    if(d&&choice?.count&&choice.count!==(d.items?.length?d.items:[d]).reduce((n,l)=>n+l.quantity,0))
      return 'Số lượng khác đơn nháp. Bạn muốn thay đổi món nào ạ?';
@@ -158,9 +163,7 @@ export async function checkoutTurn(text,bundle,proposal,{current,catalog,submit,
      if(!d)return missingDraftReply(reply);
      prior=d.delivery_fields??{};
      if(!hasDetails){
-       const policy=await shipping();
-       const keys=Object.keys(labels).filter(k=>k!=='carrier'||policy?.route==='buyer');
-       await save({...d.delivery_fields,prompt_key:keys.join(','),prompt_count:1});
+       await save({...d.delivery_fields,prompt_key:deliveryKey,prompt_count:0});
        return reply;
      }
    }else if(d&&purchase){
@@ -170,6 +173,7 @@ export async function checkoutTurn(text,bundle,proposal,{current,catalog,submit,
        return 'Bạn đang có một đơn nháp. Bạn muốn sửa đơn này hay hủy nháp để đặt lại ạ?';
    }
  }
+ if(!d&&lines&&(hasDetails||invalid))return 'Bạn xác nhận chốt giỏ đã chọn để shop tiếp tục nhận thông tin giao hàng nhé.';
  if(!d)return hasDetails?'Shop chưa có đơn nháp. Bạn muốn đặt những món nào ạ?':null;
  if(await blocked(d.code))
    return 'Đơn đang có đề nghị sửa. Bạn đồng ý hoặc bỏ sửa trước khi cập nhật thông tin nhé.';
@@ -181,15 +185,17 @@ export async function checkoutTurn(text,bundle,proposal,{current,catalog,submit,
  const keys=Object.keys(labels).filter(k=>k!=='carrier'||policy?.route==='buyer');
  const missing=keys.filter(k=>!fields[k]);
  if(!missing.length){
-   const answer=await submit({kind:'details',parts:keys.map(k=>fields[k])});
-   // A carrier or address correction should not discard the other fields.
-   await save(fields,hasDetails);
-   return answer;
+   // Persist progress before stock or shipping validation, including on a retry.
+   await save(fields,keys.some(k=>!saved[k]&&fields[k]));
+   return submit({kind:'details',parts:keys.map(k=>fields[k])});
  }
- const prompt_key=missing.join(',');
- const prompt_count=prior.prompt_key===prompt_key?(prior.prompt_count??0)+1:1;
- await save({...fields,prompt_key,prompt_count},missing.length<Object.keys(labels).filter(k=>k!=='carrier'||policy?.route==='buyer').filter(k=>!saved[k]).length);
- if(prompt_count>=3)return {action:'handoff',reasonCode:'delivery_limit',reason:'Đơn nháp '+d.code+' còn thiếu '+missing.map(k=>labels[k]).join(', ')+'. Nhân viên tiếp tục hỗ trợ.'};
+ const progressed=keys.some(k=>!saved[k]&&fields[k]);
+ const prompt_count=progressed?0:(prior.prompt_count??0)+1;
+ await save({...fields,prompt_key:deliveryKey,prompt_count},progressed);
+ if(prompt_count>=3){
+   const summary=(d.items?.length?d.items:[d]).map(l=>l.sku+(l.size?' · '+l.size:'')+' × '+l.quantity).join(', ');
+   return {action:'handoff',reasonCode:'delivery_limit',reason:'Đơn nháp '+d.code+' ('+summary+') còn thiếu '+missing.map(k=>labels[k]).join(', ')+'. Nhân viên tiếp tục hỗ trợ.'};
+ }
  return 'Shop đã ghi nhận đơn. Bạn gửi thêm '+missing.map(k=>labels[k]).join(', ')+' nhé.';
 }
 

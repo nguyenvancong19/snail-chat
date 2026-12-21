@@ -35,10 +35,11 @@ export function activeCart(snapshot,now=Date.now()){
 // Same bounded clarification counter for deterministic checkout and AI advice.
 export function cartPrompt(offer,previous){
   const state=offer.bundle??offer.cartState??previous??{sets:[]};
-  const prompt_key=offer.promptKind??String(offer.reply??'').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replaceAll('đ','d').replace(/[^a-z0-9]+/g,' ').trim();
-  const prompt_count=previous?.prompt_key===prompt_key?(previous.prompt_count??0)+1:1;
+  const prompt_key=offer.promptKind??(state.checkoutPending?'size_checkout':state.pendingChoice?'offer_choice':'cart_notice');
+  const priorKey=previous?.prompt_key?.startsWith('size:')?'size_checkout':previous?.prompt_key;
+  const prompt_count=offer.progressed?0:(priorKey===prompt_key?(previous.prompt_count??0):0)+1;
   if(prompt_count>=3)return {action:'handoff',reasonCode:'notice_limit',
-    reason:'Đã hỏi hai lần nhưng chưa rõ lựa chọn. Giỏ hiện tại: '+(selectedCart(state)??state.sets?.[state.selected-1]??[]).map(l=>l.sku+' '+(l.size??'')+' x'+l.quantity).join(', ')};
+    reason:'Đã hỏi hai lần nhưng chưa rõ lựa chọn. Giỏ hiện tại: '+(selectedCart(state)??state.sets?.[state.selected-1]??[]).map(l=>l.sku+' '+(l.size??'chưa có size')+' x'+l.quantity).join(', ')};
   return {...offer,bundle:{...state,prompt_key,prompt_count}};
 }
 

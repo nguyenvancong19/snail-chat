@@ -49,7 +49,7 @@ export function deliveryParts(values) {
     let key,v;
     if(/^(?:\+84|84|0)[35789]\d{8}$/.test(phone)){key='phone';v=canonicalPhone(phone)}
     else if(/^(ghn|ghtk)$/i.test(value)){key='carrier';v=value.toLowerCase()}
-    else if(address!==value||(/\b(?:so|ngo|duong|pho|phuong|xa|quan|huyen|tinh|thanh pho|tp|ha noi|hcm)\b/.test(fold(value))&&(/\d|,/.test(value)||/^(?:ngo|duong|pho|phuong|xa|quan|huyen|tinh|thanh pho|tp) /.test(fold(value))))||/^\d+[\w/-]*\s+.{5,},.+/u.test(value)){key='address';v=address}
+    else if(address!==value||(/\b(?:so|ngo|ngach|duong|pho|thon|xom|phuong|xa|quan|huyen|tinh|thanh pho|tp|ha noi|hcm)\b/.test(fold(value))&&(/\d|,/.test(value)||/^(?:so nha|so|ngo|ngach|duong|pho|thon|xom|phuong|xa|quan|huyen|tinh|thanh pho|tp) /.test(fold(value))))||/^\d+[\w/-]*\s+.{5,},.+/u.test(value)){key='address';v=address}
     else if(/^[\p{L}][\p{L} .'-]{1,99}$/u.test(name)){key='name';v=name}
     else return null;
     if(fields[key]&&fields[key]!==v)return null;
@@ -357,9 +357,7 @@ export async function orderReply(channelId,senderId,text,templates,cases=[],comm
       command={...command,parts:[prior.customer,prior.phone,prior.address]};
     }
     const parsed=deliveryParts(command.parts);
-    const [customer,rawPhone,address]=parsed?.name&&parsed?.phone&&parsed?.address?[parsed.name,parsed.phone,parsed.address]:command.parts;
-    const phone=canonicalPhone(rawPhone);
-    const carrier=parsed?.carrier??command.parts[3]?.toLowerCase();
+    const {name:customer='',phone='',address='',carrier}=parsed??{};
     if((command.parts.length!==3&&!(policy?.route==='buyer'&&command.parts.length===4))||customer.length<2||customer.length>100||!phone||
       !address||address.length<8||address.length>350)return reply('invalidDetails',{});
     const code=orderCode();

@@ -52,10 +52,11 @@ test('accept name-only pasted rows using selected sizes, do not add upsells',asy
 });
 test('one retry on ambiguous choice and selection by number',async()=>{
  const state={sets:quote.bundle.sets[0].slice(0,2).map(item=>[item]),pendingChoice:{index:0,at:Date.now()}};
- const first=await ask('lấy cái màu tối hơn',state);
- assert.ok(first.bundle.pendingChoice.reasked);
- assert.equal((await ask('lấy cái màu tối hơn',first.bundle)).action,'handoff');
- assert.equal((await ask('2',first.bundle)).bundle.sets[0][0].sku,state.sets[1][0].sku);
+ const first=cartPrompt(await ask('lấy cái màu tối hơn',state),state);
+ assert.equal(first.bundle.prompt_key,'offer_choice');
+ const second=cartPrompt(await ask('lấy cái màu tối hơn',first.bundle),first.bundle);
+ assert.equal(cartPrompt(await ask('lấy cái màu tối hơn',second.bundle),second.bundle).action,'handoff');
+ assert.equal((await ask('2',second.bundle)).bundle.sets[0][0].sku,state.sets[1][0].sku);
 });
 test('PA aliases plus combined sizes do not depend on model metadata',async()=>{
  const offer={sets:[[...quote.bundle.sets[0].slice(0,2).map(l=>({...l,size:null}))],
@@ -120,7 +121,7 @@ test('Demo3: third response is parsed before handoff; unresolved sizes still hit
  const incomplete=await sizeAsk('quần size 30',two);
  assert.equal(incomplete.action,'reply');
  assert.equal(incomplete.bundle.sets[0][0].size,'30');
- assert.equal(cartPrompt(incomplete,two).bundle.prompt_count,1);
+ assert.equal(cartPrompt(incomplete,two).bundle.prompt_count,0);
  const unclear=await sizeAsk('quần size 99 còn áo size 99',two);
  assert.notEqual(unclear.action,'buy');
  assert.equal(cartPrompt(unclear,two).action,'handoff');
@@ -135,4 +136,55 @@ test('Demo3: third response is parsed before handoff; unresolved sizes still hit
  const mixed={...two,sets:[[...two.sets[0],{sku:extra.sku,name:extra.name,quantity:1,price:extra.price}]]};
  assert.notEqual((await advise({text:'quần size 30 còn áo size L',previous:mixed,products:[...sizeProducts,extra]}))?.action,'buy');
 
+});
+
+
+const dimensionProducts=[
+ {sku:'TL101',name:'Thắt lưng da',price:159000,in_stock:true,size_stock:{'100CM':1,'110CM':2}},
+ {sku:'PL101',name:'Áo polo nam',price:199000,in_stock:true,size_stock:{M:1,L:2}},
+ {sku:'SM102',name:'Áo sơ mi xanh',price:229000,in_stock:true,size_stock:{M:1,L:2}}
+];
+const dimensionOffer={sets:[dimensionProducts.map(p=>({sku:p.sku,name:p.name,price:p.price,quantity:1}))]};
+const dimensions=(text,previous=dimensionOffer)=>advise({text,previous,products:dimensionProducts});
+
+test('size clauses support unit without prefix, SKU + letter and separate shirt groups',async()=>{
+ const pending=(await dimensions('chốt PA 1')).bundle;
+ for(const text of [
+  'thắt lưng lấy cho mình 110cm\n áo polo lấy size L\n áo sơ mi lấy size L',
+  'TL101 110cm, SM102 size L, PL101 size L',
+  'TL101 110 cm; SM102 L và PL101 L'
+ ]){
+  const result=await dimensions(text,pending);
+  assert.equal(result?.action,'buy',text);
+  assert.deepEqual(result.items.map(l=>[l.sku,l.size]),[['TL101','110CM'],['PL101','L'],['SM102','L']]);
+ }
+ const sameTurn=await dimensions('chốt PA 1\nTL101 110cm; SM102 L; PL101 L');
+ assert.equal(sameTurn?.action,'buy');
+});
+
+test('size prompt counts only stalled turns, even when the missing SKU list changes',async()=>{
+ let result=cartPrompt(await dimensions('chốt PA 1'),dimensionOffer);
+ assert.equal(result.bundle.prompt_count,0);
+ assert.equal(result.bundle.prompt_key,'size_checkout');
+ const replyTo=async text=>cartPrompt(await dimensions(text,result.bundle),result.bundle);
+ result=await replyTo('TL101 110cm');
+ assert.equal(result.bundle.prompt_count,0);
+ result=await replyTo('PL101 size 99');
+ assert.equal(result.bundle.prompt_count,1);
+ result=await replyTo('SM102 size 99');
+ assert.equal(result.bundle.prompt_count,2);
+ assert.equal((await replyTo('ok')).action,'handoff');
+ assert.equal((await dimensions('PL101 L, SM102 L',result.bundle)).action,'buy');
+});
+
+test('dimension codes with mm, kg and ml use the matching catalog variant',async()=>{
+ const goods=[
+  {sku:'PK101',name:'Phụ kiện lắp ráp',size_stock:{'10MM':1,'20MM':1}},
+  {sku:'GA101',name:'Gạo thơm',size_stock:{'1.5KG':1,'5KG':1}},
+  {sku:'NU101',name:'Nước ép',size_stock:{'250ML':1,'500ML':1}}
+ ].map(p=>({...p,in_stock:true,price:50000}));
+ const cart={sets:[goods.map(p=>({sku:p.sku,price:p.price,quantity:1}))],selected:1,cartAt:Date.now(),checkoutPending:true};
+ const result=await advise({text:'PK101 10mm, GA101 1.5kg, NU101 500ml',previous:cart,products:goods});
+ assert.equal(result.action,'buy');
+ assert.deepEqual(result.items.map(l=>l.size),['10MM','1.5KG','500ML']);
 });

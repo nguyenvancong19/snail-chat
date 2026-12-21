@@ -312,6 +312,7 @@ assert.equal((await draftFor('14')).freight.total,1307000);
  await turn('18','lên đơn cho tôi đi');
  await turn('18','0900000000');
  await turn('18','0900000000');
+ await turn('18','0900000000');
  const count=sent.length;
  await push('18','0900000000');
  now+=13500;await tick();
@@ -336,13 +337,13 @@ for(const [sender,response,repeat] of [
  const snapshot=async()=>(await get("SELECT active_cart FROM messenger_contacts WHERE sender_id=$1",sender)).active_cart;
  let active=await snapshot();
  assert.equal(active.state.checkoutPending,true);
- assert.equal(active.state.prompt_count,1);
+ assert.equal(active.state.prompt_count,0);
  assert.deepEqual(active.state.sets[0].map(l=>l.sku).sort(),['QA101','SM101']);
  assert.equal(await draftFor(sender),undefined);
  if(repeat){
    assert.match(await turn(sender,'QA101 size 99 còn SM101 size 99'),/size/iu);
    active=await snapshot();
-   assert.equal(active.state.prompt_count,2);
+   assert.equal(active.state.prompt_count,1);
    assert.equal(await draftFor(sender),undefined);
  }
  expectDraftBeforeSend=sender;
@@ -355,7 +356,7 @@ for(const [sender,response,repeat] of [
  assert.deepEqual(draft.items.map(l=>[l.sku,l.size]).sort(),[['QA101','30'],['SM101','L']]);
  assert.ok((await get("SELECT agent_resume_at FROM messenger_contacts WHERE sender_id=$1",sender)).agent_resume_at<=now);
  assert.equal((await snapshot())?.state?.draftCode,draft.code,'cart must stay linked to the committed draft');
- console.log('PASS Demo3 size clauses, prompt_count '+(repeat?'2 -> checkout':'1 -> checkout')+', draft persisted before reply, no handoff');
+ console.log('PASS Demo3 size clauses, draft persisted before reply, no handoff');
 }
 {
  const sender='21';
@@ -363,6 +364,7 @@ for(const [sender,response,repeat] of [
  await turn(sender,'tôi có 1tr5, tư vấn bộ công sở');
  global.testModel=null;
  await turn(sender,'chốt cho tôi PA 1 nhé');
+ await turn(sender,'QA101 size 99 còn SM101 size 99');
  await turn(sender,'QA101 size 99 còn SM101 size 99');
  const count=sent.length;
  await push(sender,'QA101 size 99 còn SM101 size 99');
@@ -471,5 +473,67 @@ for(const [sender,stockChanged] of [['22',false],['23',true]]){
  assert.equal(await draftFor(sender),undefined);
  console.log('PASS per-field turns, TTL refresh, repeated buy idempotency and stale-confirmed cart guard');
 }
+const deliveryName='Nguyễn Văn An';
+const deliveryPhone='0900000000';
+const deliveryAddress='số nhà 23 đường đức diễn, phường phú diễn, thành phố Hà Nội';
+for(const [sender,answers,outOfOrder] of [
+ ['41',['thắt lưng lấy cho mình 110cm','áo polo lấy size L','áo sơ mi lấy size L'],true],
+ ['42',['TL101 110cm, SM102 size L, PL101 size L'],false],
+ ['43',['TL101 110cm, SM102 L, PL101 L'],false]
+]){
+ global.testModel={action:'reply',stage:'consult',reply:'Trong ngân sách 1tr5, shop có bộ phù hợp.'};
+ await turn(sender,'tư vấn combo TL101 PL101 SM102 trong 1tr5');
+ global.testModel=null;
+ assert.match(await turn(sender,'chốt PA 1'),/size/i);
+ expectDraftBeforeSend=sender;
+ await turn(sender,...answers);
+ expectDraftBeforeSend=null;
+ const draft=await draftFor(sender);
+ assert.deepEqual(draft.items.map(l=>[l.sku,l.size]).sort(),[['PL101','L'],['SM102','L'],['TL101','110CM']]);
+ if(outOfOrder){
+   assert.match(await turn(sender,[deliveryName,deliveryAddress,deliveryPhone].join(' | ')),/XÁC NHẬN/);
+ }else if(sender==='42'){
+   assert.match(await turn(sender,deliveryName.toLowerCase()),/số điện thoại/);
+   const mid=await turn(sender,'sdt: '+deliveryPhone);
+   assert.match(mid,/địa chỉ giao hàng/);
+   assert.doesNotMatch(mid,/số điện thoại|họ tên/);
+   assert.match(await turn(sender,deliveryAddress),/XÁC NHẬN/);
+ }else{
+   assert.match(await turn(sender,deliveryName.toLowerCase(),'sdt: '+deliveryPhone,'địa chỉ: '+deliveryAddress),/XÁC NHẬN/);
+ }
+ const saved=await draftFor(sender);
+ assert.equal(saved.phone,deliveryPhone);
+ assert.equal(saved.address,deliveryAddress);
+ assert.equal(saved.customer.toLowerCase(),deliveryName.toLowerCase());
+ assert.deepEqual(saved.items.map(l=>[l.sku,l.size]),draft.items.map(l=>[l.sku,l.size]));
+ const {active_cart}=await get('SELECT active_cart FROM messenger_contacts WHERE sender_id=$1',sender);
+ assert.equal(active_cart.state.draftCode,saved.code);
+ assert.equal(active_cart.stage,'awaiting_confirmation');
+}
+{
+ const sender='44';
+ global.testModel={action:'reply',stage:'consult',reply:'Shop có phương án phù hợp.'};
+ await turn(sender,'tư vấn combo TL101 PL101 SM102 trong 1tr5');
+ global.testModel=null;
+ const snapshot=async()=>(await get('SELECT active_cart,agent_resume_at FROM messenger_contacts WHERE sender_id=$1',sender));
+ await turn(sender,'chốt PA 1');
+ await turn(sender,'TL101 110cm');
+ assert.equal((await snapshot()).active_cart.state.prompt_count,0);
+ await turn(sender,'SM102 size 99');
+ assert.equal((await snapshot()).active_cart.state.prompt_count,1);
+ await turn(sender,'PL101 size 99');
+ assert.equal((await snapshot()).active_cart.state.prompt_count,2);
+ const count=sent.length;
+ await push(sender,'ok');
+ now+=13500;await tick();
+ assert.equal(sent.length,count);
+ assert.equal(await draftFor(sender),undefined);
+ const contact=await snapshot();
+ assert.equal(contact.agent_resume_at,now+900000);
+ assert.equal(contact.active_cart.state.sets[0].find(l=>l.sku==='TL101').size,'110CM');
+ const last=await get('SELECT reply_error FROM inbox_messages WHERE sender_id=$1 ORDER BY created DESC LIMIT 1',sender);
+ assert.match(last.reply_error,/TL101.*110CM/);
+}
+console.log('PASS unit size combo and delivery permutations through Messenger worker');
 await db.close();
 console.log('PASS checkout, amendments, split details, disabled memory, isolation');

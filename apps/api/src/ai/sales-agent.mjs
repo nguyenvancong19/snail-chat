@@ -476,7 +476,12 @@ export async function runSalesAgent(channel,policy,text,{recentReplies=[],contex
     }
     // Money and availability are rendered from the catalog, independently of model output.
     if(/\d\s*(?:tr|triệu)\d{1,3}(?![\p{L}\d])|\d\s*(?:đ|₫|vnd|vnđ|k\b|nghìn|triệu|tr\b)(?![\p{L}\d])|\d[.,]\d{3}/iu.test(reply))return handoff('Agent đã soạn số tiền chưa xác minh được. Kiểm tra giá trong danh mục và tổng tiền trước khi trả lời.');
-    if(/(?:đã (?:lên|tạo|xác nhận|chốt) đơn|đơn .*thành công)/iu.test(reply)||interactive&&/\b(?:xin|gui|cho|cung cap)\b.{0,80}\b(?:sdt|so dien thoai|dia chi (?:giao|nhan) hang|ho ten(?: nguoi nhan)?)\b/.test(words(reply))&&(result.stage==='checkout'||/\b(?:len don|chot don|hoan tat don|dat hang|giao hang)\b/.test(words(reply))))return handoff('Agent đã soạn thông báo chốt đơn khi chưa có xác nhận từ hệ thống. Kiểm tra trạng thái đơn trước khi trả lời.');
+    const wording=words(reply);
+    const orderClaim=/\b(?:da (?:len|tao|xac nhan|chot|ghi nhan|dat) (?:don|dat hang)|don .*thanh cong)\b/.test(wording);
+    const deliveryRequest=/\b(?:xin|gui|cho|cung cap)\b.{0,100}\b(?:sdt|so dien thoai|dia chi|ho ten|ten nguoi nhan|thong tin (?:giao|nhan) hang)\b/.test(wording);
+    const checkoutWording=/\b(?:len don|chot don|hoan tat don|dat hang|giao hang|giao dung noi)\b/.test(wording);
+    if(orderClaim||interactive&&deliveryRequest&&(result.stage==='checkout'||checkoutWording))
+      return handoff('Agent đã soạn thông báo chốt đơn khi chưa có xác nhận từ hệ thống. Kiểm tra trạng thái đơn trước khi trả lời.');
     if(/\{\{(?:price|stock)\}\}/.test(reply)){
       if(!product||productContext?.unknownSku)return handoff('Chưa tìm thấy mã để điền giá hoặc tồn kho trong danh mục của Page.');
       if(referenced.length&&!referenced.includes(product.sku))return handoff('Mã agent chọn không khớp sản phẩm trong bình luận hoặc bài đăng.');

@@ -489,8 +489,8 @@ async function storeMessage(c,event) {
       if(reply){
         const committed=await syncDraftCart(c.id,sender);
         if(agent)await cancelBatch(c.id,sender,created);
-        if(checkoutCommand?.kind==='cancel'||checkoutCommand?.kind==='confirm'&&
-          await get("SELECT 1 FROM order_verifications WHERE channel_id=$1 AND sender_id=$2 AND code=$3 UNION ALL SELECT 1 FROM shop_orders WHERE channel_id=$1 AND sender_id=$2 AND code=$3",c.id,sender,checkoutCommand.code))
+        if(!committed&&(checkoutCommand?.kind==='cancel'||checkoutCommand?.kind==='confirm'&&
+          await get("SELECT 1 FROM order_verifications WHERE channel_id=$1 AND sender_id=$2 AND code=$3 UNION ALL SELECT 1 FROM shop_orders WHERE channel_id=$1 AND sender_id=$2 AND code=$3",c.id,sender,checkoutCommand.code)))
           await run('UPDATE messenger_contacts SET active_cart=$3 WHERE channel_id=$1 AND sender_id=$2',c.id,sender,JSON.stringify(cartSnapshot({sets:[],reset:true})));
         await run(`UPDATE inbox_messages SET status='queued',reply=$2,automatic=1,automatic_ack=1,
           bot_category=$4,order_auto=TRUE,sales_sku=$3,reply_payload=$5 WHERE id=$1`,item.id,reply,checkoutCommand?.sku??null,
