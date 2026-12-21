@@ -1,6 +1,6 @@
 'use client';
 
-import {GhnConnectionGuide} from './ghn-connection-guide.jsx';
+import {CarrierConnectionGuide} from './ghn-connection-guide.jsx';
 import {OrderChanges} from './order-changes.jsx';
 import {FreightPanel,FreightInfo} from './freight.jsx';
 import { ListPagination } from './list-pagination.jsx';
@@ -80,22 +80,22 @@ const canPrint=(order)=>order.carrier==='ghn'&&!!order.tracking;
 
 function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, activityVersion, activityTarget, guideScope }) {
   const {copy,t,intl}=useDisplayLocale();
-  const [ghnGuide,setGhnGuide]=useState(null);
-  const guideKey='snailchat:ghn-guide:v1:'+guideScope;
+  const [carrierGuide,setCarrierGuide]=useState(null);
+  const guideKey=carrier=>'snailchat:'+carrier+'-guide:v1:'+guideScope;
   function startConnection(carrier,saved){
-    if(carrier==='ghn'&&!saved){
+    if(!saved){
       let seen=false;
-      try { seen=localStorage.getItem(guideKey)==='seen'; } catch {}
-      if(!seen){setGhnGuide('setup');return;}
+      try { seen=localStorage.getItem(guideKey(carrier))==='seen'; } catch {}
+      if(!seen){setCarrierGuide({carrier,setup:true});return;}
     }
     setConnection({carrier,saved});
   }
-  function finishGhnGuide(){
-    try { localStorage.setItem(guideKey,'seen'); } catch {}
-    setGhnGuide(null);
-    setConnection({carrier:'ghn'});
+  function finishCarrierGuide(){
+    const {carrier}=carrierGuide;
+    try { localStorage.setItem(guideKey(carrier),'seen'); } catch {}
+    setCarrierGuide(null);
+    setConnection({carrier});
   }
-
   const orderDay=new Intl.DateTimeFormat(intl,{timeZone:'Asia/Ho_Chi_Minh',dateStyle:'full'});
   const money=(value)=>new Intl.NumberFormat(intl,{style:'currency',currency:'VND'}).format(value);
   const dateTime=(value)=>formatDate(value,intl);
@@ -222,7 +222,7 @@ function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, a
           <div><strong>{label}</strong><small className="dim">{saved?copy("Đã lưu thông tin kết nối"):copy("Chưa thiết lập")}</small></div>
           <div className="faq-actions">
             <Button onClick={()=>startConnection(carrier,saved)}>{saved?copy("Sửa kết nối"):copy("Thiết lập kết nối")}</Button>
-            {carrier==='ghn'&&<Button variant="subtle" onClick={()=>setGhnGuide('review')}>{copy('Xem hướng dẫn')}</Button>}
+            <Button variant="subtle" onClick={()=>setCarrierGuide({carrier})}>{copy('Xem hướng dẫn')}</Button>
             {!fees?.policy&&saved&&carrier==='ghn'&&channel.purpose==='sales'&&<Button onClick={()=>setGhnSettings(saved)}>
               {saved.auto_config?copy("Tự tạo vận đơn · Đang bật"):copy("Cài tự tạo vận đơn")}
             </Button>}
@@ -354,7 +354,7 @@ function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, a
       <Field label={copy("Địa chỉ nhận hàng")}><textarea name="address" required minLength={8} maxLength={350} defaultValue={ghnOrder.address}/></Field>
       <p className="dim">{copy("Nhập số nhà/đường, phường/xã mới, tỉnh/thành phố, cách nhau bằng dấu phẩy.")}</p>
     </Dialog>}
-    {ghnGuide&&<GhnConnectionGuide close={()=>setGhnGuide(null)} proceed={ghnGuide==='setup'?finishGhnGuide:undefined}/>}
+    {carrierGuide&&<CarrierConnectionGuide carrier={carrierGuide.carrier} close={()=>setCarrierGuide(null)} proceed={carrierGuide.setup?finishCarrierGuide:undefined}/>}
     {connection&&<Dialog title={(connection.remove?copy("Gỡ "):copy("Kết nối "))+carrierLabels[connection.carrier]}
       close={()=>setConnection(null)} label={connection.remove?copy("Gỡ kết nối"):copy("Lưu kết nối")} submit={async(form)=>{
         const credentials=connection.remove?{remove:true}:{token:form.get('token'),accountRef:form.get('accountRef')};
