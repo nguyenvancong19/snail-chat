@@ -79,6 +79,11 @@ try{
  assert.equal(win.code,alice?a:b);
  assert.match(alice?first:second,/đã nhận xác nhận/);
  assert.match(alice?second:first,/42 vừa hết hàng/);
+ const losingDraft=(await db.query('SELECT * FROM order_drafts WHERE sender_id=$1',[alice?'bob':'alice'])).rows[0];
+ assert.ok(losingDraft,'stock contention must not delete the losing draft');
+ assert.equal(losingDraft.items[0].size,'42');
+ assert.equal(losingDraft.delivery_fields.phone,'0900000000');
+ assert.equal(losingDraft.customer,null,'stale confirmation invalidated until stock is revalidated');
  await confirm(win.sender_id,win.code);
  assert.deepEqual((await one('SELECT size_stock FROM catalog_products')).size_stock,{'40':4,'42':0});
  await db.query("UPDATE order_verifications SET status='rejected'");

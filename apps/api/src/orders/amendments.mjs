@@ -127,7 +127,9 @@ export async function decide(id,token,action,sender=null){
   if(a.kind==='draft'){
    const next=rand();
    await run('UPDATE order_drafts SET '+fields+',code=$8,expires=$9 WHERE channel_id=$1 AND code=$2',...args,next,now+1800000);
-   message='Đã sửa đơn nháp. '+(o.customer?'Để chốt đơn, gửi XÁC NHẬN '+next+'.':'Bạn gửi Họ tên | Số điện thoại | Địa chỉ'+(policy?.route==='buyer'?' | GHN hoặc GHTK':'')+' để shop lên đơn nhé.');
+   const labels={name:'họ tên người nhận',phone:'số điện thoại',address:'địa chỉ giao hàng',...(policy?.route==='buyer'?{carrier:'hãng giao hàng'}:{})};
+   const missing=Object.keys(labels).filter(k=>!o.delivery_fields?.[k]);
+   message='Đã sửa đơn nháp. '+(o.customer?'Để chốt đơn, gửi XÁC NHẬN '+next+'.':missing.length?'Bạn gửi thêm '+missing.map(k=>labels[k]).join(', ')+' nhé.':'Shop đã lưu đủ thông tin nhận hàng. Bạn nhắn lên đơn để shop kiểm tra lại và gửi mã xác nhận nhé.');
   }else if(a.kind==='pending'){
    await run('UPDATE order_verifications SET '+fields+',confirmed_at=$8 WHERE channel_id=$1 AND code=$2',...args,now);
    message+=' Shop sẽ tiếp tục xác minh thông tin.';

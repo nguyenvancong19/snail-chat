@@ -12,6 +12,17 @@ export function cartSnapshot(state,now=Date.now()){
   if(!Array.isArray(state?.sets)||!state.sets.length&&!state.prompt_count&&!state.reset)return null;
   return {state,items:selectedCart(state)??[],stage:selectedCart(state)?'selected':state.sets.length?'offered':'clarify',updated_at:now,prompt_count:state.prompt_count??0,expires:Math.min(now+1800000,(state.cartAt??state.pendingChoice?.at??now)+1800000)};
 }
+// Mirror the committed draft, never the model proposal. No delivery PII in the cart.
+export function draftCartSnapshot(draft,now=Date.now()){
+  if(!draft||!Number.isFinite(draft.expires)||draft.expires<=now)return null;
+  const items=(draft.items?.length?draft.items:[draft]).map(l=>({
+    sku:l.sku,name:l.name??l.sku,size:l.size??null,quantity:l.quantity,price:l.unit_price
+  }));
+  const state={sets:[items],selected:1,cartAt:now,checkoutPending:false,draftCode:draft.code,
+    stop:true,prompt_count:0};
+  return {...cartSnapshot(state,now),stage:draft.customer?'awaiting_confirmation':draft.delivery_fields?.name&&draft.delivery_fields?.phone&&draft.delivery_fields?.address?'awaiting_checkout_validation':'awaiting_delivery',expires:draft.expires};
+}
+
 export function activeCart(snapshot,now=Date.now()){
   if(!Number.isFinite(snapshot?.expires)||snapshot.expires<=now||snapshot.expires>now+1800000)return undefined;
   const state=snapshot.state;

@@ -14,7 +14,7 @@ import { activePage, canSendQueuedReply, ownerOnly, requireShop } from '../shops
 import { publicProductInvitation, runSalesAgent } from '../ai/sales-agent.mjs';
 import { understandConversation } from '../ai/conversation.mjs';
 import { classifySalesMessage, naturalBuyCommand } from '../orders/order-intent.mjs';
-import {activeCart,cartSnapshot,cartPrompt,continueCheckout} from '../ai/checkout-turn.mjs';
+import {activeCart,cartSnapshot,cartPrompt,continueCheckout,syncDraftCart} from '../ai/checkout-turn.mjs';
 import { checkoutTemplates, createShopOrder, orderCommand, orderReply, quoteFor, salesReply, shipmentCustomerReply } from '../orders/order-flow.mjs';
 import { catalogImage, catalogQuestion, matchCatalogImage } from '../catalog/catalog-vision.mjs';
 import { acknowledgementTemplates, commentDecision, containsBlockedPhrase, decideBotReply, messengerGreeting, renderBotReply } from '@reeldesk/bot-rules';
@@ -487,13 +487,14 @@ async function storeMessage(c,event) {
         checkoutCommand?.kind==='confirm'&&await outstanding(c.id,checkoutCommand.code,'draft')?'Đơn đang có đề nghị sửa. Bạn đồng ý hoặc bỏ sửa trước khi chốt nhé.':
         await orderReply(c.id,sender,text,checkoutTemplates(c.message_bot_policy,enabled.order_templates),c.message_bot_policy.unifiedAgent?[]:enabled.order_cases,staffReviewedDraft?{...checkoutCommand,forceVerification:true}:checkoutCommand||null));
       if(reply){
+        const committed=await syncDraftCart(c.id,sender);
         if(agent)await cancelBatch(c.id,sender,created);
         if(checkoutCommand?.kind==='cancel'||checkoutCommand?.kind==='confirm'&&
           await get("SELECT 1 FROM order_verifications WHERE channel_id=$1 AND sender_id=$2 AND code=$3 UNION ALL SELECT 1 FROM shop_orders WHERE channel_id=$1 AND sender_id=$2 AND code=$3",c.id,sender,checkoutCommand.code))
           await run('UPDATE messenger_contacts SET active_cart=$3 WHERE channel_id=$1 AND sender_id=$2',c.id,sender,JSON.stringify(cartSnapshot({sets:[],reset:true})));
         await run(`UPDATE inbox_messages SET status='queued',reply=$2,automatic=1,automatic_ack=1,
-          bot_category=$4,order_auto=TRUE,sales_sku=$3 WHERE id=$1`,item.id,reply,checkoutCommand?.sku??null,
-          checkoutCommand?.kind==='buyIdentify'?'Chốt đơn · Hỏi sản phẩm':'Trợ lý bán hàng');
+          bot_category=$4,order_auto=TRUE,sales_sku=$3,reply_payload=$5 WHERE id=$1`,item.id,reply,checkoutCommand?.sku??null,
+          checkoutCommand?.kind==='buyIdentify'?'Chốt đơn · Hỏi sản phẩm':'Trợ lý bán hàng',committed?JSON.stringify({draft_code:committed.code}):null);
         return;
       }
       if(enabled&&checkoutCommand&&(!agent||checkoutCommand.kind!=='quote'))return;
@@ -1169,6 +1170,11 @@ export async function replyTick(messaging=false) {
           const refersToOrder=/\b(?:don|[a-f0-9]{16})\b/.test(item.text.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replaceAll('đ','d'));
           if(!response&&!proposal&&(!cart?.sets?.length||hasDraft||refersToOrder))
             response=await changeMessage(c,item.sender_id,item.text,line=>orderReply(c.id,item.sender_id,item.text,templates,[],{kind:'buy',items:[line]}));
+          if(response){
+            const committed=await syncDraftCart(c.id,item.sender_id);
+            if(committed)item.expectedDraftCode=committed.code;
+            console.info(JSON.stringify({event:'snailchat.checkout',turn:id,draft:!!committed,items:committed?.items?.length??(committed?1:0),stage:committed?(committed.customer?'confirmation':'delivery'):'no_draft'}));
+          }
           if(response&&batch)await run(`UPDATE inbox_messages SET agent_batch=agent_batch||'{"dispatch":true}'::jsonb WHERE id=$1`,id);
           return response;
         });
@@ -1228,7 +1234,7 @@ export async function replyTick(messaging=false) {
           item.reply=result.reply;
           conversationReply=true;
         }else {
-          if(result?.action==='handoff'&&['choice_limit','notice_limit','delivery_limit'].includes(result.reasonCode))
+          if(result?.action==='handoff'&&['choice_limit','notice_limit','delivery_limit','draft_conflict','draft_write_missing'].includes(result.reasonCode))
             await run('UPDATE messenger_contacts SET agent_resume_at=GREATEST(agent_resume_at,$3) WHERE channel_id=$1 AND sender_id=$2 AND last_inbound<=$4',c.id,item.sender_id,Date.now()+900000,item.created);
           return finish('review',result?.action==='handoff'?result.reason??'AI agent chuyển shop xử lý.':null);
         }
@@ -1423,11 +1429,14 @@ export async function replyTick(messaging=false) {
               if(lines.some(l=>!latest.some(p=>p.sku===l.sku&&p.price===l.price&&(!p.size_stock||(l.size?p.size_stock[l.size]>=l.quantity:Object.values(p.size_stock).some(q=>q>=(l.quantity??1)))))))return null;
             }
           }
+          const expectedDraftCode=item.expectedDraftCode??item.reply_payload?.draft_code;
+          if(expectedDraftCode)ensure(await get('SELECT 1 FROM order_drafts WHERE channel_id=$1 AND sender_id=$2 AND code=$3 AND expires>$4 FOR UPDATE',c.id,item.sender_id,expectedDraftCode,Date.now()),409,'Đơn nháp đã thay đổi hoặc hết hạn trước khi gửi. Nhân viên kiểm tra lại.');
           const sent=await sendReply(c,item,true);
-          if(sent?.id&&item.nextCart)
-            await run('UPDATE messenger_contacts SET active_cart=$3 WHERE channel_id=$1 AND sender_id=$2',c.id,item.sender_id,JSON.stringify(item.nextCart));
-          if(sent?.id&&orderLookup&&await get('SELECT 1 FROM order_drafts WHERE channel_id=$1 AND sender_id=$2 AND expires>$3',c.id,item.sender_id,Date.now()))
-            await run('UPDATE messenger_contacts SET active_cart=NULL WHERE channel_id=$1 AND sender_id=$2',c.id,item.sender_id);
+          if(sent?.id){
+            const draft=c.page_purpose==='sales'&&c.orders_enabled?await syncDraftCart(c.id,item.sender_id):null;
+            if(!draft&&item.nextCart)
+              await run('UPDATE messenger_contacts SET active_cart=$3 WHERE channel_id=$1 AND sender_id=$2',c.id,item.sender_id,JSON.stringify(item.nextCart));
+          }
           return sent;
         });
         if(!receipt)return finish('review');
@@ -1436,6 +1445,12 @@ export async function replyTick(messaging=false) {
         receipt=await transaction(async()=>{
           await requireHumanReply(item,item.queued_by);
           return sendReply(c,item,true);
+        });
+      }else if(productReviewNotice&&item.reply_payload?.draft_code){
+        receipt=await transaction(async()=>{
+          await get('SELECT 1 FROM messenger_contacts WHERE channel_id=$1 AND sender_id=$2 FOR UPDATE',c.id,item.sender_id);
+          ensure(await get('SELECT 1 FROM order_drafts WHERE channel_id=$1 AND sender_id=$2 AND code=$3 AND expires>$4 FOR UPDATE',c.id,item.sender_id,item.reply_payload.draft_code,Date.now()),409,'Đơn nháp đã thay đổi hoặc hết hạn trước khi gửi. Nhân viên kiểm tra lại.');
+          return sendReply(c,item,messaging);
         });
       }else receipt=await sendReply(c,item,messaging);
       status=receipt.id?'replied':'uncertain';

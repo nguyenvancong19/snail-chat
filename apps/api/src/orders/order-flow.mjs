@@ -1,5 +1,5 @@
 import {quote,summary,feeHint} from './freight.mjs';
-import {checkLine,stockText} from '../catalog/inventory.mjs';
+import {checkLine,stockText,sizeKey} from '../catalog/inventory.mjs';
 import { randomBytes } from 'node:crypto';
 import { all, get, run } from '../db/store.mjs';
 
@@ -150,11 +150,29 @@ async function deliveryPrompt(channelId,senderId,code,now,original){
   return original+'\nNếu nhận hàng như đơn gần nhất (SĐT kết thúc bằng '+previous.phone.slice(-3)+'), chỉ cần gửi DÙNG LẠI '+code+'.';
 }
 
+// A repeated purchase request may resume, but cannot overwrite a live draft.
+async function openDraft(channelId,senderId,now){
+  return get('SELECT * FROM order_drafts WHERE channel_id=$1 AND sender_id=$2 AND expires>$3 FOR UPDATE',channelId,senderId,now);
+}
+function resumeDraftReply(draft,requested,policy){
+  const old=orderItems(draft);
+  const same=old.length===requested.length&&old.every(l=>requested.some(r=>r.sku===l.sku&&r.quantity===l.quantity&&sizeKey(r.size)===sizeKey(l.size)));
+  if(!same)return 'Bạn đang có đơn nháp '+draft.code+'. Shop giữ nguyên các món đã chọn. Bạn muốn sửa đơn này hay hủy nháp để đặt lại ạ?';
+  if(draft.customer)return 'Đơn nháp '+draft.code+' vẫn được giữ. Bạn kiểm tra lại thông tin và gửi XÁC NHẬN '+draft.code+' nếu đúng nhé.';
+  const fields=draft.delivery_fields??{};
+  const labels={name:'họ tên người nhận',phone:'số điện thoại',address:'địa chỉ giao hàng',...(policy?.route==='buyer'?{carrier:'hãng giao hàng'}:{})};
+  const missing=Object.keys(labels).filter(k=>!fields[k]);
+  return 'Shop vẫn giữ đơn nháp '+draft.code+'. '+(missing.length?'Bạn gửi thêm '+missing.map(k=>labels[k]).join(', ')+' nhé.':'Shop đã lưu đủ thông tin nhận hàng. Bạn nhắn lên đơn để shop kiểm tra cước và tồn kho lại nhé.');
+}
+
 async function startMultiOrder(channelId,senderId,items,now){
   if(!items.length||items.length>12||new Set(items.map(({sku})=>sku)).size!==items.length||
     items.some(({quantity})=>!Number.isInteger(quantity)||quantity<1||quantity>99)){
     return 'Bạn gửi mỗi mã sản phẩm một lần cùng số lượng từ 1 đến 99 nhé.';
   }
+  const policy=(await get('SELECT shipping_policy FROM channels WHERE id=$1',channelId))?.shipping_policy;
+  const existing=await openDraft(channelId,senderId,now);
+  if(existing)return resumeDraftReply(existing,items,policy);
   const cart=await currentOrderItems(channelId,items);
   const unavailable=cart.filter(({available})=>!available);
   if(unavailable[0]?.stockIssue)return unavailable[0].stockIssue+' Bạn gửi lại mã, size và số lượng nhé.';
@@ -163,17 +181,19 @@ async function startMultiOrder(channelId,senderId,items,now){
   if(items.some((l,i)=>l.quotedPrice!=null&&l.quotedPrice!==cart[i].unit_price))
     return 'Giá vừa thay đổi. Bạn yêu cầu shop báo lại bộ sản phẩm trước khi đặt nhé.';
   for(const line of cart)delete line.quotedPrice;
-  const previous=(await get('SELECT shipping_policy FROM channels WHERE id=$1',channelId))?.shipping_policy?null:await get('SELECT * FROM order_drafts WHERE channel_id=$1 AND sender_id=$2 AND expires>$3 FOR UPDATE',
-    channelId,senderId,now);
   const code=orderCode();
   const [first]=cart;
-  await run(`INSERT INTO order_drafts(channel_id,sender_id,code,sku,quantity,unit_price,expires,items,customer,phone,address)
+  const written=await run(`INSERT INTO order_drafts(channel_id,sender_id,code,sku,quantity,unit_price,expires,items,customer,phone,address)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(channel_id,sender_id) DO UPDATE SET
     code=excluded.code,sku=excluded.sku,quantity=excluded.quantity,unit_price=excluded.unit_price,
-    expires=excluded.expires,delivery_fields=NULL,freight=NULL,items=excluded.items,customer=excluded.customer,phone=excluded.phone,address=excluded.address`,
+    expires=excluded.expires,delivery_fields=NULL,freight=NULL,items=excluded.items,customer=excluded.customer,phone=excluded.phone,address=excluded.address
+    WHERE order_drafts.expires<=$12`,
   channelId,senderId,code,first.sku,first.quantity,first.unit_price,now+draftLifetime,JSON.stringify(cart),
-  previous?.customer??null,previous?.phone??null,previous?.address??null);
-  if(previous?.customer)return multiRecap(cart,code);
+  null,null,null,now);
+  if(!written.changes){
+    const current=await openDraft(channelId,senderId,now);
+    return current?resumeDraftReply(current,items,policy):'Shop chưa lưu được đơn nháp. Nhân viên sẽ kiểm tra giỏ giúp bạn.';
+  }
   return deliveryPrompt(channelId,senderId,code,now,
     'Shop đã ghi nhận cùng một đơn:\n'+lineSummary(cart)+'\nBạn gửi Họ tên | Số điện thoại | Địa chỉ để shop lên đơn và giao đúng nơi nhé.');
 }
@@ -277,29 +297,19 @@ export async function orderReply(channelId,senderId,text,templates,cases=[],comm
     if(command.quantity<1||command.quantity>99)return reply('quantity',{});
     const response=reply('buy',{...productValues(product),quantity:command.quantity});
     if(!response)return null;
-    if(command.natural){
-      const draft=await get(`SELECT * FROM order_drafts WHERE channel_id=$1 AND sender_id=$2
-        AND items IS NULL AND sku=$3 AND quantity=$4 AND expires>$5`,channelId,senderId,product.sku,command.quantity,now);
-      if(draft?.customer){
-        if(product.price!==draft.unit_price){
-          const code=orderCode();
-          const refreshed={...draft,code};
-          const response=recap(product,refreshed,'priceChanged')??recap(product,refreshed);
-          if(!response)return null;
-          await run('UPDATE order_drafts SET code=$3,unit_price=$4,expires=$5 WHERE channel_id=$1 AND sender_id=$2',
-            channelId,senderId,code,product.price,now+draftLifetime);
-          return response;
-        }
-        return reply('buyResume',{...productValues(product),quantity:draft.quantity,code:draft.code,
-          total:money(product.price*draft.quantity)})??recap(product,draft);
-      }
-    }
+    const previous=await openDraft(channelId,senderId,now);
+    if(previous)return resumeDraftReply(previous,[command],(await get('SELECT shipping_policy FROM channels WHERE id=$1',channelId))?.shipping_policy);
     const code=orderCode();
-    await run(`INSERT INTO order_drafts(channel_id,sender_id,code,sku,quantity,unit_price,expires)
+    const written=await run(`INSERT INTO order_drafts(channel_id,sender_id,code,sku,quantity,unit_price,expires)
       VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(channel_id,sender_id) DO UPDATE SET
       code=excluded.code,sku=excluded.sku,quantity=excluded.quantity,unit_price=excluded.unit_price,
-      expires=excluded.expires,delivery_fields=NULL,freight=NULL,items=NULL,customer=NULL,phone=NULL,address=NULL`,
-      channelId,senderId,code,product.sku,command.quantity,product.price,now+draftLifetime);
+      expires=excluded.expires,delivery_fields=NULL,freight=NULL,items=NULL,customer=NULL,phone=NULL,address=NULL
+      WHERE order_drafts.expires<=$8`,
+      channelId,senderId,code,product.sku,command.quantity,product.price,now+draftLifetime,now);
+    if(!written.changes){
+      const current=await openDraft(channelId,senderId,now);
+      return current?resumeDraftReply(current,[command],(await get('SELECT shipping_policy FROM channels WHERE id=$1',channelId))?.shipping_policy):'Shop chưa lưu được đơn nháp. Nhân viên sẽ kiểm tra giỏ giúp bạn.';
+    }
     return deliveryPrompt(channelId,senderId,code,now,response);
   }
 
@@ -319,10 +329,16 @@ export async function orderReply(channelId,senderId,text,templates,cases=[],comm
   const items=await currentOrderItems(channelId,orderItems(draft));
   const unavailable=items.find((line)=>!line.available);
   if(unavailable){
-    await run('DELETE FROM order_drafts WHERE channel_id=$1 AND sender_id=$2',channelId,senderId);
-    if(unavailable.stockIssue)return 'Chưa chốt đơn. '+unavailable.stockIssue+'. Bạn chọn lại size hoặc số lượng nhé.';
+    const fields={...draft.delivery_fields,
+      ...(draft.customer?{name:draft.customer,phone:draft.phone,address:draft.address,carrier:draft.freight?.carrier}:{}),
+      ...(command.kind==='details'&&command.parts?deliveryParts(command.parts):{})};
+    delete fields.prompt_count;delete fields.prompt_key;
+    // Temporary stock failure must not erase a customer's chosen items or address.
+    // Removing the confirmation state also prevents confirming a stale quote.
+    await run('UPDATE order_drafts SET delivery_fields=$3,customer=NULL,phone=NULL,address=NULL,freight=NULL WHERE channel_id=$1 AND sender_id=$2',channelId,senderId,JSON.stringify(fields));
+    if(unavailable.stockIssue)return 'Chưa chốt đơn. '+unavailable.stockIssue+'. Shop giữ giỏ và thông tin nhận hàng để kiểm tra lại.';
     const missing={sku:unavailable.sku,name:unavailable.name,price:unavailable.unit_price,in_stock:false};
-    return reply('unavailable',productValues(missing));
+    return (reply('unavailable',productValues(missing))||'Sản phẩm '+unavailable.sku+' không còn sẵn.')+' Shop vẫn giữ đơn nháp và thông tin nhận hàng.';
   }
   const [first]=items;
   const product={sku:first.sku,name:first.name,price:first.unit_price,in_stock:true};
@@ -350,8 +366,8 @@ export async function orderReply(channelId,senderId,text,templates,cases=[],comm
     let freight=null;
     try{freight=await quote(channelId,policy,items,address,carrier);}
     catch(error){
-      await run('UPDATE order_drafts SET code=$3,customer=NULL,freight=NULL WHERE channel_id=$1 AND sender_id=$2',channelId,senderId,code);
-      return error.status===422?error.message:'Chưa xác minh được cước hoặc kiện hàng. Shop cần kiểm tra trước khi chốt.';
+      await run('UPDATE order_drafts SET code=$3,customer=NULL,phone=NULL,address=NULL,freight=NULL,delivery_fields=$4,expires=$5 WHERE channel_id=$1 AND sender_id=$2',channelId,senderId,code,JSON.stringify({name:customer,phone,address,carrier}),now+draftLifetime);
+      return (error.status===422?error.message:'Chưa xác minh được cước hoặc kiện hàng. Shop cần kiểm tra trước khi chốt.')+' Shop vẫn giữ giỏ và thông tin nhận hàng.';
     }
     const response=freight?((renew?'Báo giá đã cập nhật. ':'')+'Đơn gồm:\n'+lineSummary(items)+'\n'+summary(freight)+'\nNếu đúng, gửi XÁC NHẬN '+code+'.'):
       multi?multiRecap(items,code):recap(product,{...draft,code});

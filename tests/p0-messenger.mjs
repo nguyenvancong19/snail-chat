@@ -3,14 +3,40 @@ import {PGlite} from '@electric-sql/pglite'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 const dir='../apps/api/dist/'
-const db=new PGlite()
-const {schema}=await import(dir+'db/schema.mjs')
-let tx=db,bad=false,last
+// Default: isolated PGlite. Optional: a dedicated PostgreSQL test database
+// (fresh random schema, never application tables).
+import {AsyncLocalStorage} from 'node:async_hooks';
+const pgUrl=process.env.SNAIL_TEST_PG_URL;
+const txContext=new AsyncLocalStorage();
+let db;
+if(pgUrl){
+ const {default:pg}=await import('pg');
+ pg.types.setTypeParser(20,Number);
+ const admin=new pg.Client({connectionString:pgUrl});
+ await admin.connect();
+ const schema='snailmessenger_test_'+crypto.randomUUID().replaceAll('-','');
+ await admin.query('CREATE SCHEMA '+schema);
+ const pool=new pg.Pool({connectionString:pgUrl,options:'-c search_path='+schema,max:8});
+ db={
+  query:(q,p)=>pool.query(q,p),
+  exec:q=>pool.query(q),
+  transaction:async fn=>{
+   const t=await pool.connect();
+   try{await t.query('BEGIN');const value=await fn(t);await t.query('COMMIT');return value}
+   catch(e){await t.query('ROLLBACK').catch(()=>{});throw e}
+   finally{t.release()}
+  },
+  close:async()=>{await pool.end();await admin.query('DROP SCHEMA '+schema+' CASCADE');await admin.end()}
+ };
+ console.log('PostgreSQL version:',(await db.query('SHOW server_version')).rows[0].server_version);
+}else db=new PGlite();
+const {schema}=await import(dir+'db/schema.mjs');
+const query=(q,p)=>(txContext.getStore()??db).query(q,p);
 global.store={
- all:async(q,...p)=>(await tx.query(q,p)).rows,
- get:async(q,...p)=>(await tx.query(q,p)).rows[0],
- run:async(q,...p)=>({changes:(await tx.query(q,p)).affectedRows}),
- transaction:fn=>tx!==db?fn():db.transaction(async t=>{tx=t;try{return await fn()}finally{tx=db}}),
+ all:async(q,...p)=>(await query(q,p)).rows,
+ get:async(q,...p)=>(await query(q,p)).rows[0],
+ run:async(q,...p)=>{const r=await query(q,p);return {changes:r.rowCount??r.affectedRows}},
+ transaction:fn=>txContext.getStore()?fn():db.transaction(t=>txContext.run(t,fn)),
  throttle:async()=>{},uid:()=>crypto.randomUUID()
 }
 await db.exec(`create table channels(id text primary key,meta_id text,shop_id text,token text,messenger int,message_bot_mode text,message_bot_policy jsonb,page_purpose text,inbound_message_at bigint,message_greeting text,message_personalize bool,orders_enabled bool,catalog_mode text,order_ai_mode text,order_cases jsonb,order_templates jsonb);
@@ -64,13 +90,18 @@ CREATE TABLE order_verifications(channel_id text,code text,sender_id text,sku te
 for(const p of products)await run("INSERT INTO catalog_products(channel_id,sku,name,price,in_stock,size_stock,detail_images) VALUES ('a',$1,$2,$3,true,$4,'[]')",p.sku,p.name,p.price,JSON.stringify(p.size_stock))
 const c=await get('select * from channels')
 const sent=[],calls=[]
-let expectDraftBeforeSend=null;
+let expectDraftBeforeSend=null,failDraftSend=null;
 let interrupt=null
 const deps={automationPauseNote:()=>'',MetaError:Error,...batch,...store,s:x=>String(x??''),settings:{fb:{id:'123'}},messageWindow:86400000,receivedMessengerAttachments:a=>a??[],catalogQuestion:()=>false,orderCommand:()=>null,agentCanAnswer:(t,resume)=>t>resume&&now>=resume,agentTakeoverNote:'paused',shopFeatures:async()=>({feature_flags:{messages:true}}),automationAllowed:()=>true,messengerBotDecision:()=>({action:'auto'}),withoutFaqs:x=>x,agentEnabled:()=>true,queueEnabled:true,messengerEnabled:true,queueVerificationNotices:async()=>{},recall:async()=>null,decideBotReply:()=>({}),runSalesAgent:async(c,p,t)=>{calls.push(t);if(interrupt){const cb=interrupt;interrupt=null;await cb()}return {action:'reply',reply:'OK'}},skipRepeat:r=>r,activePage:()=>true,sendReply:async(c,item)=>{sent.push(item.sender_id);return {id:'out'+sent.length}},ensure:(v,n,m)=>{if(!v)throw Error(m)},workActor:()=>({}),AppError:Error}
 Object.assign(deps,flow,{shopFeatures:async()=>({order_management:true,feature_flags:{messages:true}}),
  shipmentCustomerReply:async()=>null,
  runSalesAgent:async(c,p,t,opts)=>{calls.push(t);return runSalesAgent(c,p,t,{...opts,previewDocuments:[{purpose:'general',content:'Tư vấn'}]})},
- sendReply:async(c,item)=>{if(item.sender_id===expectDraftBeforeSend)assert.ok(await get('SELECT 1 FROM order_drafts WHERE channel_id=$1 AND sender_id=$2',c.id,item.sender_id),'must persist draft before sending');sent.push(item.reply);return {id:'out'+sent.length}}})
+ sendReply:async(c,item)=>{if(item.sender_id===expectDraftBeforeSend){
+ const draft=await get('SELECT code FROM order_drafts WHERE channel_id=$1 AND sender_id=$2',c.id,item.sender_id);
+ const contact=await get('SELECT active_cart FROM messenger_contacts WHERE channel_id=$1 AND sender_id=$2',c.id,item.sender_id);
+ assert.ok(draft,'must persist draft before sending');
+ assert.equal(contact.active_cart.state.draftCode,draft.code,'must persist linked cart before sending');
+ }if(item.sender_id===failDraftSend)throw Error('test Meta reply lost');sent.push(item.reply);return {id:'out'+sent.length}}})
 const list=['1 quần âu size 30','1 áo sơ mi xanh nhạt size M','1 áo blazer size M']
 await db.exec(`
 ALTER TABLE messenger_contacts ADD COLUMN IF NOT EXISTS memory_note text,ADD COLUMN IF NOT EXISTS memory_note_at bigint;
@@ -323,7 +354,7 @@ for(const [sender,response,repeat] of [
  assert.ok(draft);
  assert.deepEqual(draft.items.map(l=>[l.sku,l.size]).sort(),[['QA101','30'],['SM101','L']]);
  assert.ok((await get("SELECT agent_resume_at FROM messenger_contacts WHERE sender_id=$1",sender)).agent_resume_at<=now);
- assert.equal(await snapshot(),null);
+ assert.equal((await snapshot())?.state?.draftCode,draft.code,'cart must stay linked to the committed draft');
  console.log('PASS Demo3 size clauses, prompt_count '+(repeat?'2 -> checkout':'1 -> checkout')+', draft persisted before reply, no handoff');
 }
 {
@@ -343,6 +374,102 @@ for(const [sender,response,repeat] of [
  assert.match(last.reply_error,/Đã hỏi hai lần/);
  assert.ok((await get("SELECT agent_resume_at FROM messenger_contacts WHERE sender_id=$1",sender)).agent_resume_at>now);
  console.log('PASS Demo3 unresolved third size response still hands off without creating draft');
+}
+// Delivery must survive the actual size-confirmation path, including stock changes.
+for(const [sender,stockChanged] of [['22',false],['23',true]]){
+ global.testModel={action:'reply',stage:'consult',groups:['ao so mi','quan au'],reply:'Với ngân sách 1tr5, mình chọn bộ công sở nhé.'};
+ await turn(sender,'tôi có 1tr5, tư vấn bộ công sở');
+ global.testModel=null;
+ await turn(sender,'chốt cho tôi PA 1 nhé');
+ await turn(sender,'quần thì lấy cho tôi size 30 còn áo thì lấy tôi size L');
+ const before=await draftFor(sender);
+ assert.ok(before);
+ assert.deepEqual(before.items.map(l=>[l.sku,l.size]).sort(),[['QA101','30'],['SM101','L']]);
+ const beforeCart=(await get("SELECT active_cart FROM messenger_contacts WHERE sender_id=$1",sender)).active_cart;
+ assert.equal(beforeCart?.state?.draftCode,before.code);
+ if(stockChanged)await run("UPDATE catalog_products SET size_stock=jsonb_set(size_stock,'{L}','0') WHERE sku='SM101'");
+ const answer=await turn(sender,'nguyễn văn an','sdt: 0900000000','địa chỉ: 23 đức diễn, phú diễn, hà nội');
+ const draft=await draftFor(sender);
+ assert.ok(draft,'must not delete draft during delivery');
+ const cart=(await get("SELECT active_cart FROM messenger_contacts WHERE sender_id=$1",sender)).active_cart;
+ assert.equal(cart.state.draftCode,draft.code);
+ assert.deepEqual(draft.items.map(l=>[l.sku,l.size]).sort(),[['QA101','30'],['SM101','L']]);
+ if(stockChanged){
+   assert.match(answer,/hết hàng|không đủ/iu);
+   assert.equal(draft.delivery_fields.name,'nguyễn văn an');
+   assert.equal(draft.delivery_fields.phone,'0900000000');
+   assert.equal(draft.delivery_fields.address,'23 đức diễn, phú diễn, hà nội');
+   await run("UPDATE catalog_products SET size_stock=jsonb_set(size_stock,'{L}','6') WHERE sku='SM101'");
+   assert.match(await turn(sender,'sdt: 0900000000'),/XÁC NHẬN/);
+ }else{
+   assert.match(answer,/XÁC NHẬN/);
+   assert.equal(draft.customer,'nguyễn văn an');
+   assert.equal(draft.phone,'0900000000');
+   assert.equal(draft.address,'23 đức diễn, phú diễn, hà nội');
+ }
+ console.log('PASS committed cart survives batch shipping details'+(stockChanged?' and stock change':''));
+}
+{
+ const sender='24';
+ await turn(sender,basket);
+ await turn(sender,'lên đơn cho tôi đi');
+ const original=await draftFor(sender);
+ await run('DELETE FROM order_drafts WHERE channel_id=$1 AND sender_id=$2','a',sender);
+ assert.match(await turn(sender,'nguyễn văn an','sdt: 0900000000','địa chỉ: 23 đức diễn, phú diễn, hà nội'),/XÁC NHẬN/);
+ const restored=await draftFor(sender);
+ assert.ok(restored);
+ assert.notEqual(restored.code,original.code);
+ assert.deepEqual(restored.items.map(l=>[l.sku,l.size]),original.items.map(l=>[l.sku,l.size]));
+ // Explicit cancel is a tombstone. Delivery arriving later must not restore it.
+ await turn(sender,'HỦY NHÁP');
+ assert.equal(await draftFor(sender),undefined);
+ assert.equal((await get("SELECT active_cart FROM messenger_contacts WHERE sender_id=$1",sender)).active_cart.state.reset,true);
+ await turn(sender,'sdt: 0900000000');
+ assert.equal(await draftFor(sender),undefined);
+ console.log('PASS recover only linked authorized draft; cancellation never resurrects it');
+}
+{
+ const sender='25';
+ await turn(sender,basket);
+ failDraftSend=sender;
+ await push(sender,'lên đơn cho tôi đi');now+=13500;await tick();
+ failDraftSend=null;
+ const draft=await draftFor(sender);
+ assert.ok(draft);
+ assert.equal((await get("SELECT active_cart FROM messenger_contacts WHERE sender_id=$1",sender)).active_cart.state.draftCode,draft.code);
+ assert.match(await turn(sender,'nguyễn văn an','sdt: 0900000000','địa chỉ: 23 đức diễn, phú diễn, hà nội'),/XÁC NHẬN/);
+ assert.ok(await draftFor(sender));
+ console.log('PASS Meta send failure cannot roll back committed draft and cart');
+}
+{
+ const sender='26';
+ await turn(sender,basket);
+ await turn(sender,'lên đơn cho tôi đi');
+ const original=await draftFor(sender);
+ now+=60000;
+ assert.match(await turn(sender,'nguyễn văn an'),/số điện thoại/iu);
+ assert.equal((await draftFor(sender)).delivery_fields.name,'nguyễn văn an');
+ assert.equal((await draftFor(sender)).code,original.code);
+ assert.ok((await draftFor(sender)).expires>original.expires);
+ // Direct repeated requests must not reset delivery fields or replace a live draft.
+ await transaction(()=>flow.orderReply('a',sender,'MUA',flow.checkoutTemplates({unifiedAgent:true},{}),[],{kind:'buy',items:original.items}));
+ assert.equal((await draftFor(sender)).delivery_fields.name,'nguyễn văn an');
+ assert.equal((await draftFor(sender)).code,original.code);
+ await transaction(()=>flow.orderReply('a',sender,'MUA TL101',flow.checkoutTemplates({unifiedAgent:true},{}),[],{kind:'buy',items:[{sku:'TL101',size:'100cm',quantity:1}]}));
+ assert.deepEqual((await draftFor(sender)).items,original.items);
+ assert.match(await turn(sender,'sdt: 0900000000'),/địa chỉ/iu);
+ assert.match(await turn(sender,'địa chỉ: 23 đức diễn, phú diễn, hà nội'),/XÁC NHẬN/);
+ const complete=await draftFor(sender),saved=(await get("SELECT active_cart FROM messenger_contacts WHERE sender_id=$1",sender)).active_cart;
+ await turn(sender,'XÁC NHẬN '+complete.code);
+ assert.equal(await draftFor(sender),undefined);
+ assert.equal((await get("SELECT active_cart FROM messenger_contacts WHERE sender_id=$1",sender)).active_cart.state.reset,true);
+ assert.ok(await get('SELECT 1 FROM order_verifications WHERE channel_id=$1 AND sender_id=$2 AND code=$3','a',sender,complete.code));
+ // Even an artificially stale mirror cannot resurrect an already-confirmed order.
+ await run('UPDATE messenger_contacts SET active_cart=$2 WHERE sender_id=$1',sender,JSON.stringify(saved));
+ const n=sent.length;await push(sender,'sdt: 0900000000');now+=13500;await tick();
+ assert.equal(sent.length,n);
+ assert.equal(await draftFor(sender),undefined);
+ console.log('PASS per-field turns, TTL refresh, repeated buy idempotency and stale-confirmed cart guard');
 }
 await db.close();
 console.log('PASS checkout, amendments, split details, disabled memory, isolation');

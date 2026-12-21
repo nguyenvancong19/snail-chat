@@ -2,7 +2,7 @@ import {outstanding} from '../orders/amendments.mjs';
 import {all,get,run} from '../db/store.mjs';
 import {canonicalPhone,deliveryParts,orderCommand,orderReply} from '../orders/order-flow.mjs';
 import {selectedCart, selectedPurchase, resumeSizeCheckout} from './bundles.mjs';
-import {salesTools} from './sales-tools.mjs';
+import {salesTools,draftCartSnapshot} from './sales-tools.mjs';
 export {activeCart,cartSnapshot,cartPrompt} from './sales-tools.mjs';
 
 const fold=s=>s.toLowerCase().normalize('NFD').replace(/\p{M}/gu,'').replaceAll('đ','d');
@@ -44,6 +44,14 @@ export function splitDelivery(text){
  return {parts,remaining,invalid};
 }
 
+// Called only while the contact is locked. The draft is authoritative once created.
+export async function syncDraftCart(id,sender){
+ const draft=await get('SELECT * FROM order_drafts WHERE channel_id=$1 AND sender_id=$2 AND expires>$3 FOR UPDATE',id,sender,Date.now());
+ const snapshot=draftCartSnapshot(draft);
+ if(snapshot)await run('UPDATE messenger_contacts SET active_cart=$3 WHERE channel_id=$1 AND sender_id=$2',id,sender,JSON.stringify(snapshot));
+ return draft;
+}
+
 // Caller holds the Messenger contact and job claim in one transaction.
 export async function continueCheckout(id,sender,text,bundle,templates,proposal=null,cases=[]){
  return checkoutTurn(text,bundle,proposal,{
@@ -53,31 +61,33 @@ export async function continueCheckout(id,sender,text,bundle,templates,proposal=
   submit:command=>orderReply(id,sender,text,templates,cases,command),
   blocked:code=>outstanding(id,code,'draft'),
   policy:async()=>(await get('SELECT shipping_policy FROM channels WHERE id=$1',id))?.shipping_policy,
-  save:fields=>run('UPDATE order_drafts SET delivery_fields=$3 WHERE channel_id=$1 AND sender_id=$2 AND customer IS NULL',id,sender,JSON.stringify(fields))
+  save:(fields,refresh=false)=>run('UPDATE order_drafts SET delivery_fields=$3,expires=CASE WHEN $4 THEN GREATEST(expires,$5) ELSE expires END WHERE channel_id=$1 AND sender_id=$2 AND customer IS NULL',id,sender,JSON.stringify(fields),refresh,Date.now()+1800000),
+  canRecover:async code=>!await get("SELECT 1 FROM order_verifications WHERE channel_id=$1 AND sender_id=$2 AND (code=$3 OR status IN ('pending','verified')) UNION ALL SELECT 1 FROM shop_orders WHERE channel_id=$1 AND sender_id=$2 AND code=$3",id,sender,code??null)
  });
 }
 
 // The simulator supplies an isolated adapter. No implicit fallbacks to live writes.
-export async function checkoutTurn(text,bundle,proposal,{current,catalog,submit,blocked,policy:shipping,save}){
+export async function checkoutTurn(text,bundle,proposal,{current,catalog,submit,blocked,policy:shipping,save,canRecover=async()=>false}){
  if(/[?？]/.test(text))return null;
  const {parts,remaining,invalid}=splitDelivery(text);
  let d=await current();
- const prior=d?.delivery_fields??{};
+ let prior=d?.delivery_fields??{};
  const lines=selectedCart(bundle);
+ const recoverable=!d&&lines&&(bundle?.draftCode||bundle?.checkoutPending);
  if(!proposal&&!d&&!lines&&!Object.keys(parts).length&&!invalid&&!remaining.some(t=>orderCommand(t)?.kind==='buy')&&!text.includes('×'))return null;
  // Bare names and street lines are only meaningful in a delivery turn.
  if(!d?.customer&&(d||lines)){
    const inferred={};
    const keep=[];
    for(const row of remaining){
-     if(!parts.name&&!prior.name&&!inferred.name&&/^[\p{L}]+(?: +[\p{L}]+){1,5}$/u.test(row)&&!deliveryParts([row])?.address&&
+     if(!parts.name&&(!prior.name||fold(row)===fold(prior.name))&&!inferred.name&&/^[\p{L}]+(?: +[\p{L}]+){1,5}$/u.test(row)&&!deliveryParts([row])?.address&&
         !/\b(shop|chot|huy|mua|ao|quan|dat|lay|them|doi|khong|xin chao|gia|tong|cam on|len don|san pham|duoc|yes|ok|vang|chua|dung|gui|thong tin)\b/.test(fold(row)))
        inferred.name=row;
-     else if(!prior.address&&!parts.address&&!inferred.address&&deliveryParts([row])?.address&&row.length<=350&&!/(size|×|\d{9})/i.test(row)&&!/\b(?:chot|lay|mua|them|doi|pa|phuong an|bao gia)\b/.test(fold(row)))
+     else if(!parts.address&&(!prior.address||fold(row)===fold(prior.address))&&!inferred.address&&deliveryParts([row])?.address&&row.length<=350&&!/(size|×|\d{9})/i.test(row)&&!/\b(?:chot|lay|mua|them|doi|pa|phuong an|bao gia)\b/.test(fold(row)))
        inferred.address=deliveryParts([row]).address;
      else keep.push(row);
    }
-   if((d&&!keep.length)||selectedPurchase(keep.join('\n'))){
+   if(((d||recoverable)&&!keep.length)||selectedPurchase(keep.join('\n'))){
      Object.assign(parts,inferred);
      remaining.splice(0,remaining.length,...keep);
    }
@@ -85,6 +95,19 @@ export async function checkoutTurn(text,bundle,proposal,{current,catalog,submit,
  if(invalid)return 'Bạn kiểm tra lại thông tin nhận hàng giúp shop nhé. Có thể gửi riêng từng mục hoặc gửi Họ tên | Số điện thoại | Địa chỉ.';
  const hasDetails=Object.keys(parts).length>0;
  if(!hasDetails&&!remaining.length)return null;
+ if(!d&&lines&&bundle?.draftCode&&(hasDetails||selectedPurchase(remaining.join('\n')))&&!await canRecover(bundle.draftCode))
+   return {action:'handoff',reasonCode:'draft_conflict',reason:'Đơn trước có thể đã được xác nhận. Nhân viên kiểm tra lại để không tạo đơn trùng.'};
+ // A persisted checkout intent is required; a mere recommendation or a stale
+ // chat-history quote may never recreate a lost draft.
+ if(recoverable&&hasDetails&&!remaining.length){
+   if(!bundle.draftCode&&!await canRecover(null))return {action:'handoff',reasonCode:'draft_conflict',reason:'Đơn trước có thể đã được xác nhận. Nhân viên kiểm tra lại để không tạo đơn trùng.'};
+   const checked=salesTools(await catalog(lines.map(l=>l.sku)),bundle).checkout();
+   if(checked.action!=='buy')return checked;
+   const answer=await submit({...checked,kind:'buy',natural:true});
+   d=await current();
+   if(!d)return missingDraftReply(answer);
+   prior=d.delivery_fields??{};
+ }
  if(remaining.length){
    const request=remaining.join('\n');
    const command=remaining.length===1?orderCommand(request):null;
@@ -132,7 +155,8 @@ export async function checkoutTurn(text,bundle,proposal,{current,catalog,submit,
    if(!d&&purchase){
      const reply=await submit(purchase);
      d=await current();
-     if(!d)return reply;
+     if(!d)return missingDraftReply(reply);
+     prior=d.delivery_fields??{};
      if(!hasDetails){
        const policy=await shipping();
        const keys=Object.keys(labels).filter(k=>k!=='carrier'||policy?.route==='buyer');
@@ -159,12 +183,17 @@ export async function checkoutTurn(text,bundle,proposal,{current,catalog,submit,
  if(!missing.length){
    const answer=await submit({kind:'details',parts:keys.map(k=>fields[k])});
    // A carrier or address correction should not discard the other fields.
-   await save(fields);
+   await save(fields,hasDetails);
    return answer;
  }
  const prompt_key=missing.join(',');
  const prompt_count=prior.prompt_key===prompt_key?(prior.prompt_count??0)+1:1;
- await save({...fields,prompt_key,prompt_count});
+ await save({...fields,prompt_key,prompt_count},missing.length<Object.keys(labels).filter(k=>k!=='carrier'||policy?.route==='buyer').filter(k=>!saved[k]).length);
  if(prompt_count>=3)return {action:'handoff',reasonCode:'delivery_limit',reason:'Đơn nháp '+d.code+' còn thiếu '+missing.map(k=>labels[k]).join(', ')+'. Nhân viên tiếp tục hỗ trợ.'};
  return 'Shop đã ghi nhận đơn. Bạn gửi thêm '+missing.map(k=>labels[k]).join(', ')+' nhé.';
+}
+
+function missingDraftReply(answer){
+ if(typeof answer==='string'&&!/đã ghi nhận|đã tạo|đã lên đơn|gửi họ tên|gửi.*địa chỉ/iu.test(answer))return answer;
+ return {action:'handoff',reasonCode:'draft_write_missing',reason:'Chưa xác minh được bản ghi đơn nháp. Giữ giỏ hiện tại, nhân viên kiểm tra để tránh mất đơn.'};
 }

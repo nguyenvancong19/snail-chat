@@ -2,7 +2,8 @@ import { access, all, get, run, transaction } from '../db/store.mjs';
 import { agentIncluded, requirePlanFeature } from '../billing/plan-features.mjs';
 import { choicesOf, ensure, string } from '../http/validation.mjs';
 import { messageWindow, messengerEnabled, queueReply } from '../meta/meta.mjs';
-import { checkoutTemplates, currentOrderItems, orderReply } from '../orders/order-flow.mjs';
+import { syncDraftCart } from '../ai/checkout-turn.mjs';
+import { checkoutTemplates, currentOrderItems, orderReply, orderItems } from '../orders/order-flow.mjs';
 
 const lineText=({name,sku,color,size,quantity})=>quantity+' × '+name+' ('+sku+')'+
   (color?' · màu '+color:'')+(size?' · size '+size:'');
@@ -60,7 +61,7 @@ export async function resolveProductReview(user,id,body) {
       channel.id,current.sender_id,current.created,current.id),409,'Khách đã nhắn thêm. Hãy xem tin mới nhất trước khi xác nhận.');
     ensure(contact.agent_resume_at<=now,409,'Hãy bật lại Agent trước khi chuyển yêu cầu này.');
     let reply='Dạ, bạn cho shop xin tên mẫu, màu, size (nếu có) và số lượng bạn muốn lấy để shop kiểm tra giúp nhé.';
-    let items=[];
+    let items=[],draftCode=null;
     if(action==='confirm'){
       items=await currentOrderItems(channel.id,requested);
       ensure(items.every(item=>item.available),409,items.find(i=>i.stockIssue)?.stockIssue||'Có sản phẩm đã hết hàng hoặc không còn trong danh mục.');
@@ -69,12 +70,23 @@ export async function resolveProductReview(user,id,body) {
           channel.id,current.sender_id),409,'Hội thoại đang có đơn chờ xử lý. Hãy hoàn thành đơn đó trước.');
         reply=await orderReply(channel.id,current.sender_id,current.text,checkoutTemplates(selling.message_bot_policy,selling.order_templates),
           selling.message_bot_policy?.unifiedAgent?[]:selling.order_cases,{kind:'buy',items:requested});
+        const committed=await syncDraftCart(channel.id,current.sender_id);
+        ensure(committed,409,'Chưa lưu được đơn nháp. Hãy kiểm tra lại trước khi gửi khách.');
+        ensure((committed.items??[committed]).length===items.length&&items.every(r=>(committed.items??[committed]).some(l=>l.sku===r.sku&&l.quantity===r.quantity&&String(l.size??'').toUpperCase()===String(r.size??'').toUpperCase())),409,'Hội thoại đang có đơn nháp khác. Hãy sửa hoặc hủy đơn đó trước.');
+        // Reusing an identical draft must still record the employee's variant approval.
+        // Keep its prices, code and all collected delivery fields unchanged.
+        const reviewed=orderItems(committed).map(line=>({...line,variant_reviewed:true,
+          ...(items.find(i=>i.sku===line.sku)?.color?{color:items.find(i=>i.sku===line.sku).color}:{})}));
+        await run('UPDATE order_drafts SET items=$3 WHERE channel_id=$1 AND sender_id=$2 AND code=$4',channel.id,current.sender_id,JSON.stringify(reviewed),committed.code);
+        await syncDraftCart(channel.id,current.sender_id);
+        draftCode=committed.code;
       }else reply='Dạ, shop đã kiểm tra các sản phẩm sau:\n'+items.map(lineText).join('\n')+
         '\nBạn cho shop xin khu vực nhận hàng để mình kiểm tra phí giao nhé.';
     }
     ensure(reply&&reply.length<=1000,400,'Nội dung xác nhận quá dài. Hãy xác nhận ít sản phẩm hơn hoặc nhờ Agent hỏi lại.');
     const orderReview={items:action==='confirm'?items:current.order_review.items,decision:action,at:now};
     await queueReply(current,reply,true,'product-review-'+id,{actorId:user.id});
+    if(draftCode)await run("UPDATE inbox_messages SET reply_payload=COALESCE(reply_payload,'{}'::jsonb)||jsonb_build_object('draft_code',$2::text) WHERE id=$1",id,draftCode);
     await run('UPDATE inbox_messages SET order_review=$2, sales_sku=COALESCE($3,sales_sku) WHERE id=$1',id,orderReview,items[0]?.sku??null);
     return {orderReview};
   });

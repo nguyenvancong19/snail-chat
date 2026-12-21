@@ -1,5 +1,5 @@
 import {previewCheckout} from './preview-checkout.mjs';
-import {activeCart,cartSnapshot} from './sales-tools.mjs';
+import {activeCart,cartSnapshot,draftCartSnapshot} from './sales-tools.mjs';
 import {decideBotReply,industryOptions,switchIndustry,trainingSkip} from '@reeldesk/bot-rules';
 import {createHash} from 'node:crypto';
 import {crc32} from 'node:zlib';
@@ -74,7 +74,8 @@ async function simulate(c,docs,body){
    result.reply=typeof answer==='string'?answer:answer?.reply;
  }
  const draft=preview?.state();
- const cart=draft||direct&&!blocked&&!result.bundle?null:result.bundle?cartSnapshot(result.bundle):bundle?previous.cart:null;
+ const cart=draft?draftCartSnapshot({...draft,items:draft.items.map(l=>({...l,unit_price:l.price}))}):
+  direct&&!blocked&&!result.bundle?null:result.bundle?cartSnapshot(result.bundle):bundle?previous.cart:null;
  const labels={buy:'Sẽ chuyển sang bước đặt hàng nếu được bật.',photos:'Sẽ đề xuất gửi ảnh.',ignore:'Agent sẽ bỏ qua tin này.',handoff:'Cần nhân viên hỗ trợ.'};
  const stage=blocked?'Quy tắc chặn':draft?.customer?'Chờ xác nhận thử':draft?'Nháp thử':result.action==='handoff'?'Cần hỗ trợ':result.bundle?'Báo giá':'Phản hồi';
  return {cart,draft,stage,repairs:result.repairs??0,reply:result.reply||result.reason||labels[result.action]||'Cần nhân viên hỗ trợ.',sku:result.sku??'',action:result.action};

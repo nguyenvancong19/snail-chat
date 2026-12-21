@@ -17,7 +17,8 @@ export function previewCheckout(previous,products,policy){
  const check=()=>checkoutSelection(select(draft.items),products);
  const adapter={
   current:()=>draft,blocked:()=>false,policy:()=>policy,catalog:()=>products,
-  save:fields=>{if(draft&&!draft.customer)draft.delivery_fields=fields},
+  save:(fields,refresh=false)=>{if(draft&&!draft.customer){draft.delivery_fields=fields;if(refresh)draft.expires=Date.now()+1800000}},
+  canRecover:async draftCode=>!draftCode||draftCode===code,
   submit(command){
    if(command.kind==='buy'){
     const items=(command.items??[command]).map(l=>({sku:l.sku,quantity:l.quantity,size:l.size,
@@ -27,9 +28,12 @@ export function previewCheckout(previous,products,policy){
     draft={items,code,expires:Date.now()+1800000};
     return items.map(line).join('\n')+'\nBạn gửi họ tên, số điện thoại và địa chỉ nhận hàng nhé.';
    }
-   const result=check();
-   if(result.action!=='buy')return result.reply;
    const [customer,phone,address,carrier]=command.parts;
+   const result=check();
+   if(result.action!=='buy'){
+    Object.assign(draft,{customer:null,phone:null,address:null,freight:null,delivery_fields:{name:customer,phone,address,carrier}});
+    return result.reply;
+   }
    if(!canonicalPhone(phone)||typeof customer!=='string'||typeof address!=='string'||address.length<8)
     return 'Kiểm tra lại thông tin giao hàng thử.';
    const subtotal=draft.items.reduce((sum,l)=>sum+l.quantity*l.price,0);
