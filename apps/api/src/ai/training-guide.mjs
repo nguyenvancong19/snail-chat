@@ -90,6 +90,13 @@ const guard={
  support:'Chỉ dùng chính sách đã công bố. Không tự xác nhận kết quả xử lý hoặc trạng thái đơn.',
  tone:'Nếu khách chỉ chào hoặc gọi shop, đáp lời ngắn gọn và hỏi khách cần hỗ trợ gì. Không tự nhắc giá, sản phẩm hay đơn cũ. Nếu cùng lượt có câu hỏi, trả lời câu hỏi đó. Ví dụ chỉ minh họa văn phong, không dùng làm dữ kiện kinh doanh.'
 };
+const scenarios={
+ general:'Khi khách chỉ chào, đáp ngắn gọn. Khi khách hỏi nhiều ý, trả lời đủ từng ý có căn cứ. Giữ bước đang thực hiện sau câu hỏi xen giữa.',
+ sales:'Khách đã chọn thì dừng bán thêm. “Lên đơn cho tôi” dùng đúng giỏ đã chọn. Chỉ hỏi thông tin nhận hàng còn thiếu. “Không lấy món đó” cần xác định đúng món trước khi sửa. Khi chưa rõ biến thể, hỏi riêng biến thể đó.',
+ policy:'Phân biệt cước shop trả hãng và phí khách trả. Chỉ báo tổng do hệ thống tính. Nếu khách hỏi điều kiện mua, giải thích trước khi xin xác nhận.',
+ support:'Hỏi thêm thông tin khác với yêu cầu mua thêm. Chỉ đề nghị sửa đúng đơn còn cho phép. Chờ shop duyệt nếu đang đóng gói. Chỉ thông báo đã sửa khi hệ thống xác nhận.',
+ tone:'Không lặp nguyên câu khi khách chưa hiểu. Nêu điểm khác biệt hoặc gợi ý cách trả lời ngắn. Khi khách yêu cầu nhắc lại, trả lời trực tiếp.'
+};
 export function renderGuide(group,form,plan){
  const {id,filename,title,fields,rules}=group;
  const ids=plan?.[id];
@@ -97,7 +104,7 @@ export function renderGuide(group,form,plan){
   ids.every(n=>Number.isInteger(n)&&n>=0&&n<rules.length),502,'AI trả hướng dẫn không hợp lệ. Hãy tạo lại.');
  const lines=fields.filter(([k])=>form[k]&&form[k]!==trainingSkip).map(([k,label])=>'- '+label+': '+form[k]);
  const content=['# '+title,guard[id], 'Chỉ hỏi phần còn thiếu trong hội thoại và bộ nhớ được phép dùng.','## Thông tin đã xác nhận',...lines,
- ...(group.lesson?['## Kỹ năng hội thoại',group.lesson]:[]),
+ ...(group.lesson?['## Kỹ năng hội thoại',group.lesson,'## Tình huống cần xử lý',scenarios[id]]:[]),
  '## Cách xử lý',...ids.map(n=>'- '+rules[n])].join('\n');
  return {filename,purpose:id,content};
 }

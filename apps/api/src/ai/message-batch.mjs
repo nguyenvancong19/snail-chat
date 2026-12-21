@@ -77,3 +77,13 @@ export function conciseReply(reply,prior,question,address=''){
  });
  return kept.join(' ').trim();
 }
+
+// Allowlisted metadata only. Never emit the input, response, delivery fields or codes.
+export function turnTrace(id,started){
+ const trace={event:'snailchat.agent',turn:id,stage:'receive',count:1,repairs:0};
+ return {
+  batch(n){trace.count=n;trace.stage='batch'},
+  route(route,repairs=0){trace.stage=route;trace.repairs=repairs},
+  finish(status){console.info(JSON.stringify({...trace,status,elapsedMs:Math.max(0,Date.now()-started)}))}
+ };
+}

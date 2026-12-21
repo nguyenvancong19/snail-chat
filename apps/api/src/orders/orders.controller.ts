@@ -1,4 +1,4 @@
-import {listChanges,decide,propose,defaults,outstanding} from './amendments.mjs';
+import {listChanges,decide,propose,defaults,outstanding,withStableOrder} from './amendments.mjs';
 import {checkLine,sizeKey} from '../catalog/inventory.mjs';
 import {policyOf,quote} from './freight.mjs';
 import { displayWorkActor, recordWorkEvent, workActor } from '../shops/work-activity.mjs';
@@ -163,9 +163,9 @@ export class OrdersController {
     const code=string(body.code,16,{required:true}).toUpperCase();
     ensure(Number.isSafeInteger(body.updated),400,'Thông tin phiên bản đơn không hợp lệ.');
     const {customer,phone,address}=recipient(body);
-    const result=await run(`UPDATE shop_orders SET customer=$3,phone=$4,address=$5,updated=GREATEST(updated+1,$6)
+    const result= await withStableOrder(channel.id,code,()=>run(`UPDATE shop_orders SET customer=$3,phone=$4,address=$5,updated=GREATEST(updated+1,$6)
       WHERE channel_id=$1 AND code=$2 AND updated=$7 AND archived_at IS NULL AND tracking=''
-        AND ghn_next IS NULL AND COALESCE(freight_state,'') NOT IN ('sending','queued','check') AND (freight IS NULL OR address=$5) AND status IN ('new','packing')`,channel.id,code,customer,phone,address,Date.now(),body.updated);
+        AND ghn_next IS NULL AND COALESCE(freight_state,'') NOT IN ('sending','queued','check') AND (freight IS NULL OR address=$5) AND status IN ('new','packing')`,channel.id,code,customer,phone,address,Date.now(),body.updated));
     ensure(result.changes,409,'Đơn đã thay đổi hoặc đang có vận đơn. Hãy làm mới và kiểm tra trạng thái.');
     return json(res,200,{ok:true});
   }
@@ -177,11 +177,11 @@ export class OrdersController {
     const code=string(body.code,16,{required:true}).toUpperCase();
     ensure(Number.isSafeInteger(body.updated),400,'Thông tin phiên bản đơn không hợp lệ.');
     const now=Date.now();
-    const result=await run(`UPDATE shop_orders SET archived_at=CASE WHEN $4 THEN NULL ELSE $3::bigint END,
+    const result= await withStableOrder(channel.id,code,()=>run(`UPDATE shop_orders SET archived_at=CASE WHEN $4 THEN NULL ELSE $3::bigint END,
       updated=GREATEST(updated+1,$3)
       WHERE channel_id=$1 AND code=$2 AND updated=$5
         AND COALESCE(freight_state,'') NOT IN ('queued','sending','check') AND ($4 OR (ghn_next IS NULL AND (tracking='' OR status IN ('cancelled','delivered'))))`,
-      channel.id,code,now,body.restore===true,body.updated);
+      channel.id,code,now,body.restore===true,body.updated));
     ensure(result.changes,409,'Đơn đã thay đổi hoặc vận đơn vẫn đang xử lý. Hãy làm mới và kiểm tra trạng thái.');
     return json(res,200,{ok:true});
   }
@@ -275,6 +275,7 @@ export class OrdersController {
       if(action==='reject'&&pending.status==='rejected')return;
       ensure(pending.status==='pending',409,'Yêu cầu xác minh đã được xử lý.');
       if(action==='reject'){
+        await run("UPDATE order_amendments SET state='rejected',applied=$3 WHERE channel_id=$1 AND code=$2 AND kind='pending' AND state IN ('shop','customer')",channel.id,code,Date.now());
         await run("UPDATE order_verifications SET status='rejected' WHERE channel_id=$1 AND code=$2",channel.id,code);
         return;
       }
@@ -364,9 +365,9 @@ export class OrdersController {
   async dispatch(@Req() req:AppRequest,@Res() res:Response){
     const body=await jsonBody(req);
     const c=await access(req.actor,string(body.channel,50,{required:true}));
-    const row=await run(`UPDATE shop_orders SET freight_state='queued',updated=GREATEST(updated+1,$4)
+    const row= await withStableOrder(c.id,string(body.code,16,{required:true}),()=>run(`UPDATE shop_orders SET freight_state='queued',updated=GREATEST(updated+1,$4)
       WHERE channel_id=$1 AND code=$2 AND updated=$3 AND tracking='' AND freight_state='ready'
-      AND archived_at IS NULL AND status IN ('new','packing')`,c.id,string(body.code,16,{required:true}),body.updated,Date.now());
+      AND archived_at IS NULL AND status IN ('new','packing')`,c.id,string(body.code,16,{required:true}),body.updated,Date.now()));
     ensure(row.changes,409,'Đơn đã thay đổi hoặc đã gửi hãng.');
     return json(res,200,{ok:true});
   }
@@ -437,12 +438,12 @@ export class OrdersController {
     const code=string(body.code,16,{required:true}).toUpperCase();
     const address=string(body.address,350,{required:true,min:8});
     ensure(Number.isSafeInteger(body.updated),400,'Thông tin phiên bản đơn không hợp lệ.');
-    const updated=await run(`UPDATE shop_orders o SET address=$3,ghn_config=c.auto_config,ghn_shop=c.account_ref,
+    const updated= await withStableOrder(channel.id,code,()=>run(`UPDATE shop_orders o SET address=$3,ghn_config=c.auto_config,ghn_shop=c.account_ref,
       ghn_next=$4,ghn_error=NULL,ghn_attempts=0,updated=GREATEST(o.updated+1,$4)
       FROM shop_carriers c WHERE o.channel_id=$1 AND o.code=$2 AND o.archived_at IS NULL AND o.updated=$5
         AND o.freight IS NULL AND o.tracking='' AND o.ghn_next IS NULL AND o.status IN ('new','packing')
         AND c.channel_id=o.channel_id AND c.carrier='ghn' AND c.auto_config IS NOT NULL
-        AND (o.ghn_shop IS NULL OR o.ghn_shop=c.account_ref)`,channel.id,code,address,Date.now(),body.updated);
+        AND (o.ghn_shop IS NULL OR o.ghn_shop=c.account_ref)`,channel.id,code,address,Date.now(),body.updated));
     ensure(updated.changes,409,'Đơn đã thay đổi, đang xử lý hoặc GHN chưa được bật tự tạo vận đơn.');
     return json(res,200,{ok:true});
   }
@@ -471,11 +472,11 @@ export class OrdersController {
       ensure(!order.tracking||order.tracking===shipment.code,409,'Đơn đã có vận đơn khác.');
     }
     const updated=Math.max(Date.now(),order.updated+1);
-    const saved=await get(`UPDATE shop_orders o SET freight_state=CASE WHEN freight IS NOT NULL THEN 'sent' END,carrier=$3,tracking=$4,shipment=$5,updated=$6
+    const saved= await withStableOrder(channel.id,code,()=>get(`UPDATE shop_orders o SET freight_state=CASE WHEN freight IS NOT NULL THEN 'sent' END,carrier=$3,tracking=$4,shipment=$5,updated=$6
       WHERE channel_id=$1 AND code=$2 AND updated=$7 AND EXISTS(
         SELECT 1 FROM shop_carriers c WHERE c.channel_id=o.channel_id AND c.carrier=$3
           AND c.sealed_token=$8 AND c.account_ref=$9) RETURNING updated`,
-      channel.id,code,carrier,shipment.code,JSON.stringify(shipment),updated,order.updated,connection.sealed_token,connection.account_ref);
+      channel.id,code,carrier,shipment.code,JSON.stringify(shipment),updated,order.updated,connection.sealed_token,connection.account_ref));
     ensure(saved,409,'Đơn hoặc tài khoản hãng vừa thay đổi. Tải lại rồi thử lại.');
     return json(res,200,{shipment,carrier,tracking:shipment.code,updated});
   }
@@ -503,11 +504,11 @@ export class OrdersController {
     const tracking = string(body.tracking,100);
     ensure(Number.isSafeInteger(body.updated),400,'Thông tin phiên bản đơn không hợp lệ.');
     const now = Math.max(Date.now(),body.updated+1);
-    const row = await get(`UPDATE shop_orders SET status=$3,tracking=$4,updated=$5,
+    const row = await withStableOrder(channel.id,code,()=>get(`UPDATE shop_orders SET status=$3,tracking=$4,updated=$5,
       carrier=CASE WHEN tracking=$4 THEN carrier END,shipment=CASE WHEN tracking=$4 THEN shipment END,
       history=CASE WHEN status<>$3 THEN history||jsonb_build_array(jsonb_build_object('status',$3::text,'at',$5::bigint)) ELSE history END
       WHERE channel_id=$1 AND code=$2 AND status=$6 AND updated=$7 AND archived_at IS NULL AND COALESCE(freight_state,'') NOT IN ('queued','sending','check') AND (freight IS NULL OR tracking=$4 OR (freight->>'carrier'='manual' AND carrier IS NULL)) AND (carrier IS DISTINCT FROM 'ghn' OR tracking='' OR (tracking=$4 AND $3=$6)) AND (ghn_shop IS NULL OR (tracking=$4 AND ($3<>'cancelled' OR status='cancelled' OR (tracking='' AND ghn_next IS NULL)))) RETURNING code`,
-      channel.id,code,status,tracking,now,previous,body.updated);
+      channel.id,code,status,tracking,now,previous,body.updated));
     ensure(row,409,'Đơn đã thay đổi. Tải lại danh sách và thử lại.');
     return json(res,200,{ok:true});
   }

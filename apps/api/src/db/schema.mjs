@@ -288,6 +288,7 @@ export const schema = `
   CREATE INDEX IF NOT EXISTS order_verifications_notices ON order_verifications(confirmed_at)
     WHERE notice IS NOT NULL AND notice_message_id IS NULL;
   ALTER TABLE inbox_messages ADD COLUMN IF NOT EXISTS sales_inquiry BOOLEAN NOT NULL DEFAULT FALSE;
+  ALTER TABLE order_drafts ADD COLUMN IF NOT EXISTS delivery_fields JSONB;
   ALTER TABLE order_drafts ADD COLUMN IF NOT EXISTS items JSONB;
   ALTER TABLE order_verifications ADD COLUMN IF NOT EXISTS items JSONB;
   ALTER TABLE shop_orders ADD COLUMN IF NOT EXISTS items JSONB;
@@ -304,6 +305,7 @@ export const schema = `
     last_inbound BIGINT NOT NULL,
     PRIMARY KEY (channel_id,sender_id)
   );
+  ALTER TABLE messenger_contacts ADD COLUMN IF NOT EXISTS active_cart JSONB;
   ALTER TABLE messenger_contacts ADD COLUMN IF NOT EXISTS display_name TEXT;
   ALTER TABLE messenger_contacts ADD COLUMN IF NOT EXISTS profile_refresh_at BIGINT NOT NULL DEFAULT 0;
   CREATE INDEX IF NOT EXISTS inbox_messages_sender ON inbox_messages(channel_id,sender_id,created DESC);

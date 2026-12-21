@@ -46,3 +46,9 @@
 .tr-bundles p{font-size:13px;line-height:1.6;margin:8px 0 16px}
 .tr-bundles select{min-height:42px;width:100%}
 .tr-bundles summary:focus-visible{outline:2px solid currentColor;outline-offset:4px}
+.sc-train .tr-assist{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:14px 16px;border:1px solid var(--line);border-radius:12px;background:color-mix(in srgb,var(--control-accent) 5%,transparent)}
+.sc-train .tr-assist small{display:block;margin-top:4px}
+.sc-train .tr-field textarea,.sc-train textarea.tr-input{box-sizing:border-box;width:100%;min-height:88px;resize:vertical;font:inherit;line-height:1.5;padding:10px 12px;border:1px solid var(--line);border-radius:10px;color:inherit;background:transparent}
+.sc-train .tr-test p{white-space:pre-wrap;overflow-wrap:anywhere}
+.sc-train .tr-row [aria-pressed=true]{border-color:var(--control-accent);background:var(--control-accent);color:white}
+@media(max-width:560px){.sc-train .tr-assist button{width:100%}.sc-train .tr-row button{white-space:normal;height:auto;min-height:42px;overflow-wrap:anywhere}}

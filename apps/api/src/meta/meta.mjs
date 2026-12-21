@@ -1,10 +1,10 @@
 import {changeMessage,receiveDecision,outstanding} from '../orders/amendments.mjs';
 import {preparePhotos,deliverPhotos} from './catalog-upload.mjs';
 import {photoPlan} from '../ai/product-photos.mjs';
-import {cancelBatch,takePending,enqueueBatch,readBatch,wantsPerson,conciseReply} from '../ai/message-batch.mjs';
+import {cancelBatch,takePending,enqueueBatch,readBatch,wantsPerson,turnTrace} from '../ai/message-batch.mjs';
 import { syncProfiles } from './contact-profiles.mjs';
 import { recall } from '../ai/chat-memory.mjs';
-import { skipRepeat } from '../ai/memory-context.mjs';
+
 import { recordWorkEvent, workActor } from '../shops/work-activity.mjs';
 import { pageSize } from '../db/pagination.mjs';
 import { agentCanAnswer, agentTakeoverNote } from '../workspace/inbox-workflow.mjs';
@@ -14,6 +14,7 @@ import { activePage, canSendQueuedReply, ownerOnly, requireShop } from '../shops
 import { publicProductInvitation, runSalesAgent } from '../ai/sales-agent.mjs';
 import { understandConversation } from '../ai/conversation.mjs';
 import { classifySalesMessage, naturalBuyCommand } from '../orders/order-intent.mjs';
+import {activeCart,cartSnapshot,continueCheckout} from '../ai/checkout-turn.mjs';
 import { checkoutTemplates, createShopOrder, orderCommand, orderReply, quoteFor, salesReply, shipmentCustomerReply } from '../orders/order-flow.mjs';
 import { catalogImage, catalogQuestion, matchCatalogImage } from '../catalog/catalog-vision.mjs';
 import { acknowledgementTemplates, commentDecision, containsBlockedPhrase, decideBotReply, messengerGreeting, renderBotReply } from '@reeldesk/bot-rules';
@@ -341,9 +342,6 @@ export async function postBot(channel,mediaId,altId='',legacyId=null) {
 }
 
 const agentEnabled=(policy)=>!!(policy?.agentMarkdown||policy?.unifiedAgent)&&['review','auto'].includes(policy.agentMode);
-const buyerIntent=(text)=>/(?:muốn mua|muon mua|đặt mua|đặt hàng|dat hang|chốt|chot|lấy|lay|\bmua\b)/iu.test(text)&&
-  !/[?]|(?:không|chưa|có nên|nếu|cân nhắc|hỏi thử|ko mua|k mua|ko lấy|k lấy|chưa chốt)/iu.test(text);
-
 async function storeComment(c,event) {
   if(c.platform==='fb'&&event.parent)await rememberFacebookCommentLink(c.id,event.media,event.comment,event.parent);
   if(!event.comment||!event.media||idMatches(event.by,c.meta_id))return 'filtered';
@@ -444,7 +442,6 @@ async function storeMessage(c,event) {
   const contact=await get('SELECT last_inbound,agent_resume_at FROM messenger_contacts WHERE channel_id=$1 AND sender_id=$2 FOR UPDATE',c.id,sender);
   await run('UPDATE messenger_contacts SET last_inbound=GREATEST(last_inbound,$3),profile_refresh_at=CASE WHEN profile_checked<$4 AND last_inbound<$4 THEN 0 ELSE profile_refresh_at END WHERE channel_id=$1 AND sender_id=$2',c.id,sender,created,Date.now()-86400000);
   if(expired)return;
-  const pending=created>=contact.last_inbound?await takePending(c.id,sender):null;
   if(c.message_bot_mode==='off')return;
   if(!agentCanAnswer(created,contact?.agent_resume_at)){
     await run('UPDATE inbox_messages SET bot_category=$2 WHERE id=$1',item.id,agentTakeoverNote);
@@ -463,6 +460,7 @@ async function storeMessage(c,event) {
       c.orders_enabled&&c.page_purpose==='sales'&&!!text;
     const agent=agentEnabled(c.message_bot_policy);
     if(agent&&created>=contact.last_inbound&&wantsPerson(text)){
+      await cancelBatch(c.id,sender,created);
       await run("UPDATE inbox_messages SET reply_error='Khách muốn gặp nhân viên. Hãy tiếp quản cuộc trò chuyện.' WHERE id=$1",item.id);
       await run('UPDATE messenger_contacts SET agent_resume_at=$3,takeover_actor=NULL WHERE channel_id=$1 AND sender_id=$2',c.id,sender,Date.now()+900000);
       return;
@@ -471,6 +469,12 @@ async function storeMessage(c,event) {
     const checkoutCommand=orderCommand(text)??(checkoutAllowed&&!agent&&await naturalBuyCommand(c.id,{
       id:item.id,text,sender_id:sender,created,
     }));
+    // Do not consume the preceding intent when delivery information arrives
+    // inside the batching window. Explicit confirmations remain immediate.
+    if(agent&&checkoutAllowed&&((checkoutCommand?.kind==='details'&&!checkoutCommand.reuse)||checkoutCommand?.kind==='buy')){
+      await enqueueBatch(c,item.id,await takePending(c.id,sender));
+      return;
+    }
     const staffReviewedDraft=orderReady&&agent&&!checkoutAllowed&&['details','confirm','cancel'].includes(checkoutCommand?.kind)&&
       await get(`SELECT 1 FROM order_drafts WHERE channel_id=$1 AND sender_id=$2 AND expires>$3
         AND items @> '[{"variant_reviewed":true}]'::jsonb`,c.id,sender,Date.now());
@@ -483,6 +487,9 @@ async function storeMessage(c,event) {
         checkoutCommand?.kind==='confirm'&&await outstanding(c.id,checkoutCommand.code,'draft')?'Đơn đang có đề nghị sửa. Bạn đồng ý hoặc bỏ sửa trước khi chốt nhé.':
         await orderReply(c.id,sender,text,checkoutTemplates(c.message_bot_policy,enabled.order_templates),c.message_bot_policy.unifiedAgent?[]:enabled.order_cases,staffReviewedDraft?{...checkoutCommand,forceVerification:true}:checkoutCommand||null));
       if(reply){
+        if(agent)await cancelBatch(c.id,sender,created);
+        if(['confirm','cancel','buy'].includes(checkoutCommand?.kind))
+          await run('UPDATE messenger_contacts SET active_cart=NULL WHERE channel_id=$1 AND sender_id=$2',c.id,sender);
         await run(`UPDATE inbox_messages SET status='queued',reply=$2,automatic=1,automatic_ack=1,
           bot_category=$4,order_auto=TRUE,sales_sku=$3 WHERE id=$1`,item.id,reply,checkoutCommand?.sku??null,
           checkoutCommand?.kind==='buyIdentify'?'Chốt đơn · Hỏi sản phẩm':'Trợ lý bán hàng');
@@ -492,7 +499,7 @@ async function storeMessage(c,event) {
     }
     if(agent&&queueEnabled&&created>=contact.last_inbound&&decision.action!=='blocked'&&
       (text||attachments.some(a=>a.type==='image'))){
-      await enqueueBatch(c,item.id,pending);
+      await enqueueBatch(c,item.id,await takePending(c.id,sender));
       return;
     }
     if(!expired&&queueEnabled&&created>=contact.last_inbound&&decision.action!=='blocked'&&
@@ -1044,11 +1051,15 @@ export async function replyTick(messaging=false) {
     const claimUntil=Date.now()+120_000;
     const item=await get(`UPDATE ${table} SET status='sending',reply_claim_until=$1 WHERE id=$2 AND status='queued' RETURNING *`,claimUntil,id);
     if(!item)return;
-    const finish=(status,error=null,review=null)=>run(`UPDATE ${table} SET status=$1,
+    const trace=messaging&&item.automatic?turnTrace(id,Date.now()):null;
+    const finish=(status,error=null,review=null)=>{
+      trace?.finish(status);
+      return run(`UPDATE ${table} SET status=$1,
       ${messaging?'order_review=COALESCE($5::jsonb,order_review),':''}
       reply=CASE WHEN $1 IN ('review','expired') THEN NULL ELSE reply END,
       automatic=CASE WHEN $1 IN ('review','expired') THEN 0 ELSE automatic END,
       reply_error=$4 WHERE id=$2 AND status='sending' AND reply_claim_until=$3`,status,id,claimUntil,error,...(messaging?[review]:[]));
+    };
     const c=await get(`SELECT c.* FROM channels c JOIN entitled_shop_channels entitlement ON entitlement.id=c.id JOIN shops tenant ON tenant.id=c.shop_id AND tenant.status='ACTIVE'
         AND (tenant.expired_at IS NULL OR tenant.expired_at>extract(epoch FROM clock_timestamp())*1000)
       JOIN users u ON u.id=tenant.owner_id
@@ -1078,6 +1089,7 @@ export async function replyTick(messaging=false) {
       if(!customMessage||!agentEnabled(c.message_bot_policy)||await manuallyAnswered(item))return finish('review');
       batch=await readBatch(item);
       if(!batch)return finish('review','Lượt tin quá dài hoặc không đủ dữ liệu. Nhân viên cần kiểm tra.');
+      trace?.batch(batch.messages.length);
       item.text=batch.messages.join('\n');
       item.inbound_quote_mid=batch.quote;
       if(c.catalog_mode!=='off'&&c.page_purpose==='sales'&&catalogQuestion(item.text)){
@@ -1126,7 +1138,9 @@ export async function replyTick(messaging=false) {
             AND m.reply IS NOT NULL AND m.sent_at BETWEEN GREATEST($3::bigint,t.memory_since) AND $4
           ORDER BY m.sent_at DESC LIMIT 3`,c.id,item.sender_id,Math.max(c.memory_since??0,item.created-600000),item.created)).map(r=>r.reply):[];
       const history=turns.toReversed().filter(r=>r.created>item.created-600000);
-      const prompt={bundle:recalled?.bundle,context:batch?.messages.includes(context)?'':context,history:turns,memory,
+      const snapshot=agent&&c.page_purpose==='sales'?
+        (await get('SELECT active_cart FROM messenger_contacts WHERE channel_id=$1 AND sender_id=$2',c.id,item.sender_id))?.active_cart:null;
+      const prompt={bundle:activeCart(snapshot),context:batch?.messages.includes(context)?'':context,history:turns,memory,
         batchMessages:batch?.messages,avoidRepeat:c.agent_dedupe!==false};
       const currentMemory=async()=>!recalled||!!await get(`SELECT 1 FROM messenger_contacts t JOIN channels c ON c.id=t.channel_id
         WHERE t.channel_id=$1 AND t.sender_id=$2 AND t.memory_revision=$3 AND c.shop_id=$4 AND c.memory_days=$5
@@ -1135,36 +1149,40 @@ export async function replyTick(messaging=false) {
       const currentDecision=decideBotReply(policy,item.text,{context:history.find(r=>r.text)?.text});
       if(currentDecision.action==='blocked')return finish('review');
       if(agent){
+        // Both the deterministic tools and model proposals use the same claim,
+        // contact lock, policy snapshot and order writer.
+        const applyTurn=proposal=>transaction(async()=>{
+          const guard=await get('SELECT last_inbound,agent_resume_at,active_cart FROM messenger_contacts WHERE channel_id=$1 AND sender_id=$2 FOR UPDATE',c.id,item.sender_id);
+          if(!guard||guard.last_inbound>item.created||item.created<=Date.now()-messageWindow||
+             !agentCanAnswer(item.created,guard.agent_resume_at)||await manuallyAnswered(item))return null;
+          const live=await get(`SELECT order_templates,order_cases FROM channels WHERE id=$1 AND orders_enabled
+            AND page_purpose='sales' AND message_bot_mode='rules' AND message_bot_policy=$2::jsonb FOR SHARE`,c.id,JSON.stringify(c.message_bot_policy));
+          const plan=await shopFeatures(c.shop_id);
+          if(!live||!plan?.order_management||!automationAllowed(plan,item.created)||!await currentMemory())return null;
+          if(!await get("SELECT 1 FROM inbox_messages WHERE id=$1 AND status='sending' AND reply_claim_until=$2 FOR UPDATE",id,claimUntil))return null;
+          const templates=checkoutTemplates(policy,live.order_templates);
+          const response=await continueCheckout(c.id,item.sender_id,item.text,activeCart(guard.active_cart),templates,proposal,policy.unifiedAgent?[]:live.order_cases)
+            ||(!proposal&&await changeMessage(c,item.sender_id,item.text,line=>orderReply(c.id,item.sender_id,item.text,templates,[],{kind:'buy',items:[line]})));
+          if(response&&batch)await run(`UPDATE inbox_messages SET agent_batch=agent_batch||'{"dispatch":true}'::jsonb WHERE id=$1`,id);
+          return response;
+        });
         let result;
         try{
           const plan=await shopFeatures(c.shop_id);
           if(!automationAllowed(plan,item.created))return finish('review',automationPauseNote(plan));
           let amendment;
-          if(c.page_purpose==='sales'&&plan.order_management&&c.orders_enabled&&policy.agentMode==='auto'&&
-             /(?:thêm|them|bổ sung|bo sung|gộp|gop|riêng|rieng|tách đơn|tach don|bỏ|bo |bớt|bot |đổi|doi |sửa đơn|sua don|tăng lên|tang len|giảm còn|giam con)/iu.test(item.text)){
+          if(c.page_purpose==='sales'&&plan.order_management&&c.orders_enabled&&policy.agentMode==='auto'){
             try{
-              amendment=await transaction(async()=>{
-                const guard=await get('SELECT last_inbound,agent_resume_at FROM messenger_contacts WHERE channel_id=$1 AND sender_id=$2 FOR UPDATE',c.id,item.sender_id);
-                if(!guard||guard.last_inbound>item.created||!agentCanAnswer(item.created,guard.agent_resume_at)||await manuallyAnswered(item))return null;
-                const live=await get("SELECT order_templates FROM channels WHERE id=$1 AND orders_enabled AND page_purpose='sales' AND message_bot_policy=$2::jsonb FOR SHARE",c.id,JSON.stringify(policy));
-                if(!live)return null;
-                return changeMessage(c,item.sender_id,item.text,line=>orderReply(c.id,item.sender_id,item.text,checkoutTemplates(policy,live.order_templates),[],{kind:'buy',items:[line]}));
-              });
+              amendment=await applyTurn(null);
             }catch(e){if(!(e instanceof AppError)||e.status>=500)throw e;amendment=e.message;}
           }
+          if(amendment)orderLookup=true;
           const tracking=amendment||c.page_purpose==='sales'&&plan.order_management&&await shipmentCustomerReply(c.id,item.sender_id,item.text,history);
-          result=tracking?{action:'reply',reply:tracking}:
+          result=tracking?(typeof tracking==='string'?{action:'reply',reply:tracking}:tracking):
             await runSalesAgent(c,policy,item.text,{...prompt,recentReplies,customerName:c.message_personalize?await messengerName(c,item.sender_id):''});
-          if(!await currentMemory())return finish('review','Bộ nhớ vừa thay đổi.');
-          if(!tracking&&!result?.bundle&&!result?.cartNotice&&result?.action==='reply'&&recentReplies.length){
-            result.reply=conciseReply(result.reply,recentReplies,item.text,result.shopAddress);
-            if(!result.reply)return finish('review','Nội dung trùng phản hồi gần đây. Shop kiểm tra trước khi gửi.');
-          }
-          if(!tracking&&!result?.bundle&&!result?.cartNotice&&result?.action==='reply'&&!memory?.note){
-            const known=Object.fromEntries(Object.entries(memory?.facts??{}).filter(([,fact])=>!fact.sku||fact.sku===result.sku));
-            result.reply=skipRepeat(result.reply,known);
-            if(!result.reply)return finish('review','Agent cần đối chiếu thông tin khách đã cung cấp.');
-          }
+          if(!amendment&&!await currentMemory())return finish('review','Bộ nhớ vừa thay đổi.');
+          trace?.route(amendment?'order':tracking?'tracking':result?.bundle?.pendingChoice?'choice':result?.bundle?'quote':
+            result?.action==='handoff'?(result.reasonCode||'handoff'):result?.action==='buy'?'checkout':result?.action==='photos'?'photos':'dialogue',result?.repairs);
         }catch(error){
           return finish('review',error instanceof AppError?error.message:
             'AI agent chưa xử lý được tin nhắn. Shop có thể trả lời thủ công.');
@@ -1172,25 +1190,13 @@ export async function replyTick(messaging=false) {
         if(result?.action==='buy'){
           const requested=result.items??[result];
           const review={items:requested.map(({sku,quantity,size})=>({sku,quantity,size}))};
-          if(policy.agentMode!=='auto'||!c.orders_enabled||c.page_purpose!=='sales'||(!buyerIntent(item.text)&&result.listedCart!==true)){
+          if(policy.agentMode!=='auto'||!c.orders_enabled||c.page_purpose!=='sales'){
             return finish('review','Khách quan tâm đặt hàng. Shop kiểm tra sản phẩm và số lượng.',review);
           }
-          const cleaned=requested.reduce((text,{sku})=>text.replace(new RegExp(sku,'giu'),' '),item.text);
-          const quantityInText=requested.every(({quantity})=>
-            new RegExp('(?:^|[^0-9])'+quantity+'(?:[^0-9]|$)','u').test(cleaned));
-          if(!quantityInText&&!result.bundleOrder)return finish('review','Shop kiểm tra số lượng khách muốn đặt.',review);
-          const ordered=await transaction(async()=>{
-            const contact=await get('SELECT last_inbound,agent_resume_at FROM messenger_contacts WHERE channel_id=$1 AND sender_id=$2 FOR UPDATE',c.id,item.sender_id);
-            if(!contact||contact.last_inbound>item.created||item.created<=Date.now()-messageWindow||
-              !agentCanAnswer(item.created,contact.agent_resume_at))return null;
-            if(batch&&!await get("UPDATE inbox_messages SET agent_batch=agent_batch||'{\"dispatch\":true}'::jsonb WHERE id=$1 AND status='sending' AND reply_claim_until=$2 RETURNING id",id,claimUntil))return null;
-            const latest=await get(`SELECT order_cases,order_templates FROM channels WHERE id=$1 AND orders_enabled
-              AND page_purpose='sales' AND message_bot_mode='rules' AND message_bot_policy=$2::jsonb FOR SHARE`,c.id,JSON.stringify(policy));
-            const plan=await shopFeatures(c.shop_id);
-            if(!latest||!plan?.order_management||!automationAllowed(plan,item.created)||await manuallyAnswered(item))return null;
-            return orderReply(c.id,item.sender_id,item.text,checkoutTemplates(policy,latest.order_templates),policy.unifiedAgent?[]:latest.order_cases,
-              {...result,kind:'buy',natural:true});
-          });
+          // Only the validated tools may create an order candidate.
+          if(!(result.listedCart||result.bundleOrder||result.validatedPurchase))
+            return finish('review','Kiểm tra lựa chọn trước khi đặt hàng.',review);
+          const ordered=await applyTurn(result);
           if(!ordered)return finish('review','Kiểm tra cấu hình Hướng dẫn đặt hàng trong Đơn hàng.');
           item.reply=ordered;
           orderLookup=true;
@@ -1198,11 +1204,11 @@ export async function replyTick(messaging=false) {
         }else if(result?.action==='reply'||result?.action==='photos'){
           const plan=await shopFeatures(c.shop_id);
           if(!automationAllowed(plan,item.created))return finish('review',automationPauseNote(plan));
-          const changed=await run(`UPDATE inbox_messages m SET bot_category='AI agent',bot_suggestion=$3,sales_sku=$5,bundle_quote=$6::jsonb
+          const changed=await run(`UPDATE inbox_messages m SET bot_category='AI agent',bot_suggestion=$3,sales_sku=$5,bundle_quote=NULL
             FROM channels c,messenger_contacts contact WHERE m.id=$1 AND m.status='sending' AND m.reply_claim_until=$2
               AND c.id=m.channel_id AND c.message_bot_policy=$4::jsonb AND contact.channel_id=m.channel_id
               AND contact.sender_id=m.sender_id AND contact.last_inbound<=m.created`,
-          id,claimUntil,result.reply,JSON.stringify(policy),result.sku??null,c.memory_days?JSON.stringify(result.bundle??result.cartState??null):null);
+          id,claimUntil,result.reply,JSON.stringify(policy),result.sku??null);
           if(!changed.changes||policy.agentMode!=='auto')return finish('review');
           if(result.action==='photos'){
             const skus=result.photoSkus??[result.sku];
@@ -1211,6 +1217,7 @@ export async function replyTick(messaging=false) {
             if(!item.catalogPhotoBundle)return finish('review','Chưa tìm thấy ảnh hợp lệ cho mã sản phẩm đã chọn.');
           }
           if(result.action!=='photos')item.bundleQuote=result.bundle;
+          if(result.bundle&&result.bundle!==prompt.bundle)item.nextCart=cartSnapshot(result.bundle);
           item.reply=result.reply;
           conversationReply=true;
         }else return finish('review',result?.action==='handoff'?result.reason??'AI agent chuyển shop xử lý.':null);
@@ -1405,7 +1412,12 @@ export async function replyTick(messaging=false) {
               if(lines.some(l=>!latest.some(p=>p.sku===l.sku&&p.price===l.price&&(!p.size_stock||(l.size?p.size_stock[l.size]>=l.quantity:Object.values(p.size_stock).some(q=>q>=(l.quantity??1)))))))return null;
             }
           }
-          return sendReply(c,item,true);
+          const sent=await sendReply(c,item,true);
+          if(sent?.id&&item.nextCart)
+            await run('UPDATE messenger_contacts SET active_cart=$3 WHERE channel_id=$1 AND sender_id=$2',c.id,item.sender_id,JSON.stringify(item.nextCart));
+          if(sent?.id&&orderLookup&&await get('SELECT 1 FROM order_drafts WHERE channel_id=$1 AND sender_id=$2 AND expires>$3',c.id,item.sender_id,Date.now()))
+            await run('UPDATE messenger_contacts SET active_cart=NULL WHERE channel_id=$1 AND sender_id=$2',c.id,item.sender_id);
+          return sent;
         });
         if(!receipt)return finish('review');
       }else if(item.humanReply){
@@ -1433,6 +1445,7 @@ export async function replyTick(messaging=false) {
         }
       }
     }
+    trace?.finish(status);
     if(status==='replied'&&messaging&&item.automatic_ack&&!customMessage){
       return run(`UPDATE inbox_messages SET status='review',greeting=reply,greeting_remote_id=$3,reply=NULL,automatic=0,automatic_ack=0,
         reply_error=NULL WHERE id=$1 AND status='sending' AND reply_claim_until=$2`,id,claimUntil,receipt.id);

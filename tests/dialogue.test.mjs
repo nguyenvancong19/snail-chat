@@ -32,7 +32,7 @@ test('14:14 new request after old quote, retry in fresh context',async()=>{
 });
 test('bounded repairs and no buying in discovery',async()=>{
  const r=await run('mình muốn sắm đồ',[{stage:'discover',action:'buy',sku:'QA101',quantity:1},reply('1tr4'),reply('1tr4')]);
- assert.equal(global.inputs.length,3);assert.equal(r.action,'reply');assert.doesNotMatch(r.reply,/\d/);
+ assert.equal(global.inputs.length,2);assert.equal(r.action,'reply');assert.doesNotMatch(r.reply,/\d/);
 });
 test('a retry cannot create a purchase',async()=>{
  const r=await run('hỏi giá giùm',[reply('1tr4','quote'),{action:'buy',sku:'QA101',quantity:1}]);
@@ -78,4 +78,10 @@ test('a side question preserves the selection separately from the text',async()=
  assert.equal(global.inputs.length,0);
  const reset=await run('mình muốn mua món khác',[reply('Mình tìm sản phẩm nào ạ?')],{bundle:state});
  assert.equal(reset.cartState,undefined);
+});
+test('two identical replies stop after one repair',async()=>{
+ const s='Mình muốn tìm món nào ạ?';
+ const r=await run('có gì đẹp',[reply(s),reply(s)],{recentReplies:[s]});
+ assert.equal(global.inputs.length,2);
+ assert.equal(r.action,'handoff');
 });

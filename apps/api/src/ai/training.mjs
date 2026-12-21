@@ -1,4 +1,6 @@
-import {industryOptions,switchIndustry,trainingSkip} from '@reeldesk/bot-rules';
+import {previewCheckout} from './preview-checkout.mjs';
+import {activeCart,cartSnapshot} from './sales-tools.mjs';
+import {decideBotReply,industryOptions,switchIndustry,trainingSkip} from '@reeldesk/bot-rules';
 import {createHash} from 'node:crypto';
 import {crc32} from 'node:zlib';
 import {all,get,run,transaction,uid,throttle} from '../db/store.mjs';
@@ -56,9 +58,26 @@ async function simulate(c,docs,body){
  })):[];
  const policy=withoutFaqs({...c.message_bot_policy,rules:c.message_bot_policy?.rules??[],unifiedAgent:true},await shopFeatures(c.shop_id));
  const memory=c.memory_days?{facts:c.memory_preferences?factsFrom([...history,{text:mask(text),created:Date.now()}]):{},summary:'',note:''}:undefined;
- const result=await runSalesAgent(c,policy,text,{previewDocuments:docs,history,memory,bundle:body.history?.at?.(-1)?.bundle});
+ const business=c.page_purpose==='sales'&&body.business===true;
+ const previous=body.history?.at?.(-1);
+ const bundle=activeCart(previous?.cart);
+ const batchMessages=text.split(/\n+/).map(s=>s.trim()).filter(Boolean);
+ ensure(batchMessages.length<=20,400,'Một lượt thử tối đa 20 dòng.');
+ const preview=business?previewCheckout(previous?.draft,await all('SELECT sku,name,price,in_stock,size_stock FROM catalog_products WHERE channel_id=$1',c.id),c.shipping_policy):null;
+ const blocked=decideBotReply(policy,text,{context:history.at(-1)?.text??''}).action==='blocked';
+ const direct=blocked?'Lượt bị chặn bởi quy tắc của kênh.':await preview?.handle(text,bundle);
+ const result=direct?(typeof direct==='string'?{reply:direct,action:'reply'}:direct):await runSalesAgent(c,policy,text,{
+   previewDocuments:docs,history,memory,bundle,batchMessages,avoidRepeat:c.agent_dedupe!==false,
+   recentReplies:c.agent_dedupe===false?[]:history.slice(-3).map(h=>h.reply).filter(Boolean)});
+ if(preview&&result.action==='buy'&&(result.listedCart||result.bundleOrder||result.validatedPurchase)){
+   const answer=await preview.handle(text,bundle,result);
+   result.reply=typeof answer==='string'?answer:answer?.reply;
+ }
+ const draft=preview?.state();
+ const cart=draft||direct&&!blocked&&!result.bundle?null:result.bundle?cartSnapshot(result.bundle):bundle?previous.cart:null;
  const labels={buy:'Sẽ chuyển sang bước đặt hàng nếu được bật.',photos:'Sẽ đề xuất gửi ảnh.',ignore:'Agent sẽ bỏ qua tin này.',handoff:'Cần nhân viên hỗ trợ.'};
- return {bundle:result.bundle??result.cartState,reply:result.reply||result.reason||labels[result.action]||'Cần nhân viên hỗ trợ.',sku:result.sku??'',action:result.action};
+ const stage=blocked?'Quy tắc chặn':draft?.customer?'Chờ xác nhận thử':draft?'Nháp thử':result.action==='handoff'?'Cần hỗ trợ':result.bundle?'Báo giá':'Phản hồi';
+ return {cart,draft,stage,repairs:result.repairs??0,reply:result.reply||result.reason||labels[result.action]||'Cần nhân viên hỗ trợ.',sku:result.sku??'',action:result.action};
 }
 
 export async function training(c,b){

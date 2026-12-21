@@ -87,12 +87,8 @@ export function salesReply(templates,key,values,cases=[],text='') {
 export const productValues=(p)=>({name:p.name,sku:p.sku,stock:p.in_stock?'còn hàng':'hết hàng',price:money(p.price)});
 export const quoteFor=(product,templates,cases=[],text='')=>salesReply(templates,'quote',productValues(product),cases,text);
 
-export function orderItems(order){
-  return order.items?.length?order.items:[{sku:order.sku,name:order.product_name??order.sku,
-    quantity:order.quantity,unit_price:order.unit_price}];
-}
-
-export const orderTotal=(order)=>orderItems(order).reduce((sum,line)=>sum+line.unit_price*line.quantity,0);
+import {orderItems,orderTotal} from './order-lines.mjs';
+export {orderItems,orderTotal};
 const lineTitle=(line)=>line.quantity+' × '+line.name+' ('+line.sku+')'+(line.color?' · màu '+line.color:'')+(line.size?' · size '+line.size:'');
 const lineSummary=(items)=>items.map(lineTitle).join('\n');
 
@@ -152,7 +148,7 @@ async function startMultiOrder(channelId,senderId,items,now){
   await run(`INSERT INTO order_drafts(channel_id,sender_id,code,sku,quantity,unit_price,expires,items,customer,phone,address)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(channel_id,sender_id) DO UPDATE SET
     code=excluded.code,sku=excluded.sku,quantity=excluded.quantity,unit_price=excluded.unit_price,
-    expires=excluded.expires,freight=NULL,items=excluded.items,customer=excluded.customer,phone=excluded.phone,address=excluded.address`,
+    expires=excluded.expires,delivery_fields=NULL,freight=NULL,items=excluded.items,customer=excluded.customer,phone=excluded.phone,address=excluded.address`,
   channelId,senderId,code,first.sku,first.quantity,first.unit_price,now+draftLifetime,JSON.stringify(cart),
   previous?.customer??null,previous?.phone??null,previous?.address??null);
   if(previous?.customer)return multiRecap(cart,code);
@@ -280,7 +276,7 @@ export async function orderReply(channelId,senderId,text,templates,cases=[],comm
     await run(`INSERT INTO order_drafts(channel_id,sender_id,code,sku,quantity,unit_price,expires)
       VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(channel_id,sender_id) DO UPDATE SET
       code=excluded.code,sku=excluded.sku,quantity=excluded.quantity,unit_price=excluded.unit_price,
-      expires=excluded.expires,freight=NULL,items=NULL,customer=NULL,phone=NULL,address=NULL`,
+      expires=excluded.expires,delivery_fields=NULL,freight=NULL,items=NULL,customer=NULL,phone=NULL,address=NULL`,
       channelId,senderId,code,product.sku,command.quantity,product.price,now+draftLifetime);
     return deliveryPrompt(channelId,senderId,code,now,response);
   }
@@ -336,7 +332,7 @@ export async function orderReply(channelId,senderId,text,templates,cases=[],comm
     const response=freight?((renew?'Báo giá đã cập nhật. ':'')+'Đơn gồm:\n'+lineSummary(items)+'\n'+summary(freight)+'\nNếu đúng, gửi XÁC NHẬN '+code+'.'):
       multi?multiRecap(items,code):recap(product,{...draft,code});
     if(!response)return null;
-    await run(`UPDATE order_drafts SET customer=$3,phone=$4,address=$5,unit_price=$6,expires=$7,code=$8,items=$9,freight=$10
+    await run(`UPDATE order_drafts SET delivery_fields=NULL,customer=$3,phone=$4,address=$5,unit_price=$6,expires=$7,code=$8,items=$9,freight=$10
       WHERE channel_id=$1 AND sender_id=$2`,channelId,senderId,customer,phone,address,product.price,now+draftLifetime,code,updatedItems,freight?JSON.stringify(freight):null);
     return response;
   }

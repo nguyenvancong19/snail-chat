@@ -3,7 +3,7 @@ import { activePage } from '../shops/tenant.mjs';
 import { unseal } from '../auth/crypto.mjs';
 import { get, run } from '../db/store.mjs';
 import { AppError, ensure } from '../http/validation.mjs';
-import { orderItems, orderTotal } from './order-flow.mjs';
+import { orderItems, orderTotal } from './order-lines.mjs';
 import { readShipment } from './shipping.mjs';
 
 const base='https://online-gateway.ghn.vn/shiip/public-api/';

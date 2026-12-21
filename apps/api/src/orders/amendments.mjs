@@ -90,6 +90,7 @@ export async function propose(id,kind,code,requested,author,sender,expected){
   const calc=await calculate(o,kind,typeof requested==='function'?requested(lines(o)):requested,policy);
   const token=rand(),now=Date.now(),state=o.status==='packing'?'shop':'customer';
   const until=Math.min(now+600000,o.expires??Infinity);
+  valid(until>now,stale);
   const before=o.freight?.total??sum(lines(o));
   const message=['Đề nghị sửa đơn '+code+' · Trước '+currency(before),...calc.items.map(printable),
    calc.freight?summary(calc.freight):'Tiền hàng mới '+currency(calc.total)+(o.address?'':' (chưa tính phí giao)'),
@@ -116,6 +117,7 @@ export async function decide(id,token,action,sender=null){
   const {o,policy,version}=base;
   const calc=await calculate(o,a.kind,a.items,policy);
   valid(hash([version,calc.version])===a.version,'Đơn, giá hoặc phí giao đã thay đổi. Vui lòng yêu cầu báo lại trước khi xác nhận.');
+  valid(a.expires>Date.now(),'Đề nghị đã hết hạn khi kiểm tra lại phí. Hãy tạo đề nghị mới.');
   if(action==='approve'){await update('customer');return a.message;}
   const {items,freight}=calc,first=items[0],now=Date.now();
   if(a.kind!=='draft')await reconcile(o,calc);
@@ -165,15 +167,18 @@ export async function changeMessage(c,sender,text,createSeparate){
  if(/\b(?:khong|ko|dung them|huy|thoi|neu|khong can)\b/.test(input))return null;
  const id=c.id;
  const matches=await all(`SELECT code,'draft' AS kind FROM order_drafts WHERE channel_id=$1 AND sender_id=$2 AND expires>$3
- UNION ALL SELECT code,'pending' FROM order_verifications WHERE channel_id=$1 AND sender_id=$2 AND status IN ('pending','verified')
+ UNION ALL SELECT code,'pending' FROM order_verifications WHERE channel_id=$1 AND sender_id=$2 AND status='pending'
  UNION ALL SELECT code,'order' FROM shop_orders WHERE channel_id=$1 AND sender_id=$2 AND archived_at IS NULL AND status IN ('new','packing','shipping')`,id,sender,Date.now());
+ const orders=matches.some(m=>m.kind==='order')?await all("SELECT * FROM shop_orders WHERE channel_id=$1 AND sender_id=$2 AND archived_at IS NULL AND status IN ('new','packing')",id,sender):[];
+ const eligible=matches.filter(m=>m.kind!=='order'||orders.some(o=>o.code===m.code&&!locked(o)));
+ if(!eligible.length&&!separate&&matches.length)return 'Đơn đã chuyển sang giao vận. Bạn có thể yêu cầu đặt đơn riêng.';
  if(!matches.length&&!separate){
   if(/\b(?:gop vao|bo sung vao|them vao) don\b/.test(input))return 'Không có đơn đang mở để gộp. Bạn có thể gửi “Đơn riêng MÃ size M x1” để mua riêng.';
   return null;
  }
  const explicit=input.match(/\b[a-f0-9]{16}\b/g)??[];
- const target=explicit.length?matches.filter(m=>explicit.includes(m.code.toLowerCase())):matches;
- if(!separate&&target.length!==1)return 'Bạn ghi lại yêu cầu kèm đúng một mã đơn để shop sửa đúng đơn nhé. '+matches.slice(0,5).map(m=>m.code).join(', ');
+ const target=explicit.length?eligible.filter(m=>explicit.includes(m.code.toLowerCase())):eligible;
+ if(!separate&&(target.length!==1||(!explicit.length&&matches.length>1)))return 'Bạn ghi lại yêu cầu kèm đúng một mã đơn để shop sửa đúng đơn nhé. '+eligible.slice(0,5).map(m=>m.code).join(', ');
  const products=await all('SELECT sku,name,size_stock FROM catalog_products WHERE channel_id=$1',id);
  const named=products.filter(p=>contains(input,clean(p.sku))||contains(input,clean(p.name)));
  const matching=named.length?named:products.filter(p=>{
@@ -225,3 +230,13 @@ export async function receiveDecision(id,sender,cmd){
  }
 }
 export const outstanding=(id,code,kind)=>get('SELECT 1 FROM order_amendments WHERE channel_id=$1 AND code=$2 AND kind=$3 AND expires>$4 AND '+open,id,code,kind,Date.now());
+
+// Same lock order as propose/decide. Re-read proposals after acquiring the
+// row lock so a concurrent request cannot slip between the check and update.
+export function withStableOrder(id,code,write){
+ return transaction(async()=>{
+  valid(await get('SELECT 1 FROM shop_orders WHERE channel_id=$1 AND code=$2 FOR UPDATE',id,code),stale);
+  valid(!await outstanding(id,code,'order'),'Đơn đang chờ xác nhận thay đổi. Hãy xử lý đề nghị trước khi cập nhật hoặc gửi hãng.');
+  return write();
+ });
+}

@@ -116,6 +116,8 @@ export class QueueService implements OnModuleInit, OnModuleDestroy {
 
   private async cleanup() {
     const now = Date.now();
+    await run("UPDATE messenger_contacts SET active_cart=NULL WHERE active_cart IS NOT NULL AND (active_cart->>'expires')::bigint<=$1",now);
+    await run("UPDATE order_drafts SET delivery_fields=NULL WHERE expires<=$1 AND delivery_fields IS NOT NULL",now);
     await run('DELETE FROM sessions WHERE expires<$1', now);
     await run('DELETE FROM oauth WHERE expires<$1', now);
     await run('DELETE FROM meta_choices WHERE expires<$1', now);

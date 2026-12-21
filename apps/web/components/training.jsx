@@ -1,11 +1,18 @@
 'use client';
-import {useRef,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import {api} from '../lib/workspace.js';
 import {Button,CardHead} from './ui.jsx';
 import './training.css';
 
 import {industryOptions,switchIndustry,trainingIssue,trainingSkip} from '@reeldesk/bot-rules';
 import {examples} from './training-examples.js';
+const suggestions={
+ general:{limits:'Không tự báo giá, tồn kho hoặc xác nhận đơn nếu chưa có kết quả hệ thống.',escalate:'Chuyển nhân viên khi khách yêu cầu hoặc khi chưa xác định được mẫu sau lần hỏi thứ hai.'},
+ sales:{collect:'Tên người nhận, số điện thoại, địa chỉ giao hàng. Chỉ hỏi phần còn thiếu.',order:'Khi khách đã chọn, dừng gợi ý mua thêm. Kiểm tra mẫu, biến thể, số lượng, phí và tổng trước khi xin xác nhận.'},
+ policy:{cancel:'Kiểm tra trạng thái đơn trước khi đề nghị sửa. Khi đã giao hãng, chuyển nhân viên hỗ trợ.'},
+ support:{lookup:'Dùng mã đơn và đúng kênh đang trò chuyện. Hỏi mã khi có nhiều đơn phù hợp.'},
+ tone:{avoid:'Tránh hỏi lại dữ liệu đã có, không thúc ép khách mua thêm.'}
+};
 const split='\n## Cách xử lý\n';
 function download(name,content){
  const a=document.createElement('a');
@@ -16,9 +23,15 @@ export function Training({channel,files,applied,legacy}){
  const [open,toggle]=useState(false),[data,setData]=useState(null),[form,setForm]=useState({});
  const [step,go]=useState(0),[tab,select]=useState(0),[edits,edit]=useState({});
  const [busy,progress]=useState(''),[error,fail]=useState(''),[notice,report]=useState('');
+ const [business,setBusiness]=useState(false);
  const [turns,chat]=useState([]),[text,write]=useState(''),[confirm,review]=useState(false);
  const [success,setSuccess]=useState(0),receipt=useRef(null);
  const lock=useRef(false),top=useRef(null);
+ useEffect(()=>{
+  if(!success||open)return;
+  receipt.current?.focus({preventScroll:true});
+  top.current?.scrollIntoView({block:'start'});
+ },[success,open]);
  const schema=data?.schema??[],docs=data?.draft.docs??[],group=schema[step],doc=docs[tab];
  const industryChanged=docs.length>0&&data.draft.source.general?.industry!==form.industry;
  const changed=schema.filter(g=>g.fields.some(([k])=>data.draft.source[g.id]?.[k]!==form[k]?.trim()||industryChanged));
@@ -60,9 +73,9 @@ export function Training({channel,files,applied,legacy}){
   if(edited&&['restore','generate','save','load'].includes(action)&&!window.confirm('Bỏ phần chỉnh sửa tài liệu chưa lưu?'))return;
   lock.current=true;progress(action);fail('');report('');
   try{
-   const res=await api('bots/agent/training','POST',{action,channel:channel.id,rev:data?.rev,context:data?.context,form,edits,...extra});
+   const res=await api('bots/agent/training','POST',{action,channel:channel.id,rev:data?.rev,context:data?.context,form,edits,business,...extra});
    if(action==='zip'){download('SnailChat-huong-dan.zip',Uint8Array.from(atob(res.data),c=>c.charCodeAt(0)));return;}
-   if(action==='test'){chat([...turns.slice(-7),{text,reply:res.reply,sku:res.sku,bundle:res.bundle}]);write('');return;}
+   if(action==='test'){chat([...turns.slice(-7).map(({text,reply,sku,stage})=>({text,reply,sku,stage})),{text,reply:res.reply,sku:res.sku,cart:res.cart,draft:res.draft,stage:res.stage,repairs:res.repairs}]);write('');return;}
    setData(action==='load'?res:{...data,...res,previousIndustry:'',switched:false});setForm(res.draft.form);edit({});chat([]);review(false);
    if(['load','restore'].includes(action)){
     const groups=res.schema??schema;
@@ -75,10 +88,6 @@ export function Training({channel,files,applied,legacy}){
     applied(res.files);
     setSuccess(res.draft.docs.length);
     toggle(false);
-    requestAnimationFrame(()=>{
-     receipt.current?.focus({preventScroll:true});
-     top.current?.scrollIntoView({block:'start'});
-    });
     return;
    }
    report(({save:'Đã lưu nháp cho Page này.',restore:'Đã phục hồi vào bản nháp. Agent chưa thay đổi.',generate:'Đã tạo và lưu phiên bản mới.',edit:'Đã lưu bản chỉnh sửa.'})[action]??'');
@@ -134,6 +143,11 @@ export function Training({channel,files,applied,legacy}){
        </select><small>{examples[key][1]}</small>
       </label>)}</div>
     </details>}
+    {sales&&suggestions[group.id]&&<div className="tr-assist">
+      <div><strong>Gợi ý cho {group.title.toLowerCase()}</strong>
+      <small>Chỉ điền ô trống. Kiểm tra và điều chỉnh theo quy trình của shop.</small></div>
+      <Button disabled={!Object.keys(suggestions[group.id]).some(k=>!form[k]?.trim())} onClick={()=>update(Object.fromEntries(Object.entries(suggestions[group.id]).filter(([k])=>!form[k]?.trim())))}>Điền gợi ý</Button>
+    </div>}
     <div className="tr-grid">{group.fields.filter(f=>!f[0].startsWith('combo')).filter(f=>f[0]!=='industry').map(field=>{
      const [key,label,hint,required]=field;
      const [example,note]=key==='scope'?[({
@@ -148,6 +162,7 @@ export function Training({channel,files,applied,legacy}){
      return <div className="tr-field" key={key}>
       <label htmlFor={attrs.id}>{label}{required?' *':''}</label>
       {Array.isArray(hint)?<select {...attrs}><option value="">{skipped?trainingSkip:'Chọn một phương án'}</option>{hint.map(v=><option key={v}>{v}</option>)}</select>:
+       suggestions[group.id]?.[key]?<textarea {...attrs} rows={3} maxLength={300} placeholder={skipped?trainingSkip:example} onChange={e=>update({[key]:e.target.value.replace(/[\r\n]+/g,' ')})}/>:
        <input {...attrs} maxLength={300} placeholder={skipped?trainingSkip:'Ví dụ: '+example}/>}
       <small id={'help-'+key}>{show?<span className="formerror">{issue}</span>:<>{!Array.isArray(hint)&&!hint.startsWith('Ví dụ')&&hint.split('.')[0]+'. '}{note}</>}</small>
       {!required&&<label className="tr-skip"><input type="checkbox" checked={skipped} onChange={e=>{
@@ -190,14 +205,17 @@ export function Training({channel,files,applied,legacy}){
      </div>
      <div className="tr-pane">
       <h3>Trò chuyện thử</h3>
+      {sales&&<div className="tr-row" role="group" aria-label="Chế độ thử">{['Thử phản hồi','Thử chốt đơn'].map((label,i)=><Button key={label} aria-pressed={business===!!i} onClick={()=>{if(business!==!!i){chat([]);write('');setBusiness(!!i)}}}>{label}</Button>)}</div>}
+      {business&&sales&&<p className="tr-assist">Mỗi dòng là một tin trong cùng lượt. Thử chọn mẫu, lên đơn và gửi từng thông tin giao hàng. Mã xác nhận chỉ dùng trong bản thử. Không gọi hãng vận chuyển.</p>}
       <small>Dùng danh mục thật và tối đa 8 lượt thử gần nhất. Không đọc lịch sử khách, gửi tin hoặc tạo đơn. Chỉ nhập dữ liệu giả.</small>
       {sales&&<div className="tr-row" role="group" aria-label="Chọn tình huống để thử">
-       {['Tôi muốn mua hàng','Tôi chỉ lấy những món vừa chọn','Tính tổng giúp mình','Mình đổi size được không?'].map(sample=>
+       {(business?['Tính tổng giúp mình','Vậy lên đơn cho tôi đi','Tên: Nguyễn Văn An','SĐT: 0900000000','Gửi về 12 Đường A, Phường B, Hà Nội','XÁC NHẬN 0000000000000001']:['Tôi muốn mua hàng','Tôi chỉ lấy những món vừa chọn','Tính tổng giúp mình','Mình đổi size được không?']).map(sample=>
         <Button key={sample} disabled={!!busy||!!text.trim()} onClick={()=>write(sample)}>{sample}</Button>)}
       </div>}
-      {turns.map((t,i)=><div className="tr-test" key={i}><p>{t.text}</p><p>{t.reply}</p></div>)}
-      <input className="tr-input" aria-label="Tin nhắn thử" placeholder={sales?'Mẫu này còn hàng không?':'Page có nội dung nào mới?'} value={text} maxLength={600} onChange={e=>write(e.target.value)}
-        onKeyDown={e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing&&!e.repeat&&text.trim()){e.preventDefault();act('test',{text,history:turns});}}}/>
+      {turns.map((t,i)=><div className="tr-test" key={i}><p>{t.text}</p><p>{t.reply}</p><small>{t.stage}{t.repairs?' · Đã sửa phản hồi':''}</small></div>)}
+      <textarea rows={3} className="tr-input" aria-label="Tin nhắn thử" placeholder={sales?'Mẫu này còn hàng không?':'Page có nội dung nào mới?'} value={text} maxLength={600} onChange={e=>write(e.target.value)}
+        onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing&&!e.repeat&&text.trim()){e.preventDefault();act('test',{text,history:turns});}}}/>
+      <small>Enter để gửi · Shift + Enter để xuống dòng</small>
       <div className="tr-row"><Button variant="primary" disabled={!text.trim()} onClick={()=>act('test',{text,history:turns})}>Gửi thử</Button><Button onClick={()=>{chat([]);write('');}}>Xóa hội thoại thử</Button></div>
      </div>
      <div className="tr-pane">
