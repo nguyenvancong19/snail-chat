@@ -1,0 +1,38 @@
+dialog:has(.ghn-guide) {
+  width: min(660px, calc(100% - 24px));
+  box-sizing: border-box;
+}
+.ghn-guide-steps {
+  display: grid;
+  gap: 16px;
+  margin-block: 16px;
+  padding-inline-start: 24px;
+}
+.ghn-guide-steps li {
+  min-width: 0;
+  padding-inline-start: 4px;
+}
+.ghn-guide-steps h3 {
+  margin: 0;
+  font-size: 15px;
+}
+.ghn-guide-steps p {
+  margin: 6px 0 10px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+.ghn-guide-steps img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-sizing: border-box;
+}
+.ghn-guide .action-row {
+  flex-wrap: wrap;
+}
+.ghn-guide .button {
+  min-height: 44px;
+  white-space: normal;
+}

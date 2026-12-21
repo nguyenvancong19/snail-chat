@@ -1,5 +1,6 @@
 'use client';
 
+import {GhnConnectionGuide} from './ghn-connection-guide.jsx';
 import {OrderChanges} from './order-changes.jsx';
 import {FreightPanel,FreightInfo} from './freight.jsx';
 import { ListPagination } from './list-pagination.jsx';
@@ -77,8 +78,24 @@ function GhnSettings({ connection, channel, close, refresh }) {
 
 const canPrint=(order)=>order.carrier==='ghn'&&!!order.tracking;
 
-function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, activityVersion, activityTarget }) {
+function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, activityVersion, activityTarget, guideScope }) {
   const {copy,t,intl}=useDisplayLocale();
+  const [ghnGuide,setGhnGuide]=useState(null);
+  const guideKey='snailchat:ghn-guide:v1:'+guideScope;
+  function startConnection(carrier,saved){
+    if(carrier==='ghn'&&!saved){
+      let seen=false;
+      try { seen=localStorage.getItem(guideKey)==='seen'; } catch {}
+      if(!seen){setGhnGuide('setup');return;}
+    }
+    setConnection({carrier,saved});
+  }
+  function finishGhnGuide(){
+    try { localStorage.setItem(guideKey,'seen'); } catch {}
+    setGhnGuide(null);
+    setConnection({carrier:'ghn'});
+  }
+
   const orderDay=new Intl.DateTimeFormat(intl,{timeZone:'Asia/Ho_Chi_Minh',dateStyle:'full'});
   const money=(value)=>new Intl.NumberFormat(intl,{style:'currency',currency:'VND'}).format(value);
   const dateTime=(value)=>formatDate(value,intl);
@@ -204,7 +221,8 @@ function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, a
         return <div className="bot-rule-summary" key={carrier}>
           <div><strong>{label}</strong><small className="dim">{saved?copy("Đã lưu thông tin kết nối"):copy("Chưa thiết lập")}</small></div>
           <div className="faq-actions">
-            <Button onClick={()=>setConnection({carrier,saved})}>{saved?copy("Sửa kết nối"):copy("Thiết lập kết nối")}</Button>
+            <Button onClick={()=>startConnection(carrier,saved)}>{saved?copy("Sửa kết nối"):copy("Thiết lập kết nối")}</Button>
+            {carrier==='ghn'&&<Button variant="subtle" onClick={()=>setGhnGuide('review')}>{copy('Xem hướng dẫn')}</Button>}
             {!fees?.policy&&saved&&carrier==='ghn'&&channel.purpose==='sales'&&<Button onClick={()=>setGhnSettings(saved)}>
               {saved.auto_config?copy("Tự tạo vận đơn · Đang bật"):copy("Cài tự tạo vận đơn")}
             </Button>}
@@ -336,6 +354,7 @@ function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, a
       <Field label={copy("Địa chỉ nhận hàng")}><textarea name="address" required minLength={8} maxLength={350} defaultValue={ghnOrder.address}/></Field>
       <p className="dim">{copy("Nhập số nhà/đường, phường/xã mới, tỉnh/thành phố, cách nhau bằng dấu phẩy.")}</p>
     </Dialog>}
+    {ghnGuide&&<GhnConnectionGuide close={()=>setGhnGuide(null)} proceed={ghnGuide==='setup'?finishGhnGuide:undefined}/>}
     {connection&&<Dialog title={(connection.remove?copy("Gỡ "):copy("Kết nối "))+carrierLabels[connection.carrier]}
       close={()=>setConnection(null)} label={connection.remove?copy("Gỡ kết nối"):copy("Lưu kết nối")} submit={async(form)=>{
         const credentials=connection.remove?{remove:true}:{token:form.get('token'),accountRef:form.get('accountRef')};
@@ -390,7 +409,7 @@ export function Orders({ state,selectedChannel,setSelectedChannel,refreshWorkspa
     {channel?<><div className="toolbar"><label htmlFor="orders-page">{t('page')}</label>
       <select id="orders-page" value={channel.id} onChange={(event)=>setSelectedChannel(event.target.value)}>
         {channels.map((item)=><option key={item.id} value={item.id}>{item.name}</option>)}
-      </select></div><OrderList key={channel.id+':'+channel.purpose+':'+state.memberRole+':'+channel.aiToolsEnabled} channel={channel} pendingVerifications={state.stats?.[channel.id]?.pending_verifications}
+      </select></div><OrderList key={channel.id+':'+channel.purpose+':'+state.memberRole+':'+channel.aiToolsEnabled} channel={channel} guideScope={JSON.stringify([state.user?.id,state.activeShopId])} pendingVerifications={state.stats?.[channel.id]?.pending_verifications}
       refreshWorkspace={refreshWorkspace} activityVersion={activityVersion} activityTarget={activityTarget?.pageId===channel.id?activityTarget:null} owner={state.memberRole==='OWNER'}/></>:<Empty>{t('noOrderPage')}</Empty>}
   </>;
 }
