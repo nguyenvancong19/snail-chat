@@ -171,7 +171,7 @@ export async function changeMessage(c,sender,text,createSeparate){
  UNION ALL SELECT code,'order' FROM shop_orders WHERE channel_id=$1 AND sender_id=$2 AND archived_at IS NULL AND status IN ('new','packing','shipping')`,id,sender,Date.now());
  const orders=matches.some(m=>m.kind==='order')?await all("SELECT * FROM shop_orders WHERE channel_id=$1 AND sender_id=$2 AND archived_at IS NULL AND status IN ('new','packing')",id,sender):[];
  const eligible=matches.filter(m=>m.kind!=='order'||orders.some(o=>o.code===m.code&&!locked(o)));
- if(!eligible.length&&!separate&&matches.length)return 'Đơn đã chuyển sang giao vận. Bạn có thể yêu cầu đặt đơn riêng.';
+ if(!eligible.length&&!separate&&matches.length)return /\b(?:don|ma don)\b/.test(input)?'Đơn đã chuyển sang giao vận. Bạn có thể yêu cầu đặt đơn riêng.':null;
  if(!matches.length&&!separate){
   if(/\b(?:gop vao|bo sung vao|them vao) don\b/.test(input))return 'Không có đơn đang mở để gộp. Bạn có thể gửi “Đơn riêng MÃ size M x1” để mua riêng.';
   return null;

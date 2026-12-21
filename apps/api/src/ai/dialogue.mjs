@@ -24,7 +24,7 @@ export function recentTurn(turn,now=Date.now()){
 
 export function dialogueContext(history,bundle,now=Date.now()){
  const stale=!recentTurn(history.at(-1),now);
- const selected=!stale&&bundle?.selected&&!bundle.pendingChoice?bundle.sets?.[bundle.selected-1]:null;
+ const selected=(!stale||bundle?.cartAt&&now-bundle.cartAt<=1800000)&&bundle?.selected&&!bundle.pendingChoice?bundle.sets?.[bundle.selected-1]:null;
  const selectedCart=Array.isArray(selected)?selected.map(({sku,size,quantity})=>({sku,size,quantity})):[];
  return {stale,selectedCart};
 }

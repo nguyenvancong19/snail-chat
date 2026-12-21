@@ -14,7 +14,7 @@ import { activePage, canSendQueuedReply, ownerOnly, requireShop } from '../shops
 import { publicProductInvitation, runSalesAgent } from '../ai/sales-agent.mjs';
 import { understandConversation } from '../ai/conversation.mjs';
 import { classifySalesMessage, naturalBuyCommand } from '../orders/order-intent.mjs';
-import {activeCart,cartSnapshot,continueCheckout} from '../ai/checkout-turn.mjs';
+import {activeCart,cartSnapshot,cartPrompt,continueCheckout} from '../ai/checkout-turn.mjs';
 import { checkoutTemplates, createShopOrder, orderCommand, orderReply, quoteFor, salesReply, shipmentCustomerReply } from '../orders/order-flow.mjs';
 import { catalogImage, catalogQuestion, matchCatalogImage } from '../catalog/catalog-vision.mjs';
 import { acknowledgementTemplates, commentDecision, containsBlockedPhrase, decideBotReply, messengerGreeting, renderBotReply } from '@reeldesk/bot-rules';
@@ -488,8 +488,9 @@ async function storeMessage(c,event) {
         await orderReply(c.id,sender,text,checkoutTemplates(c.message_bot_policy,enabled.order_templates),c.message_bot_policy.unifiedAgent?[]:enabled.order_cases,staffReviewedDraft?{...checkoutCommand,forceVerification:true}:checkoutCommand||null));
       if(reply){
         if(agent)await cancelBatch(c.id,sender,created);
-        if(['confirm','cancel','buy'].includes(checkoutCommand?.kind))
-          await run('UPDATE messenger_contacts SET active_cart=NULL WHERE channel_id=$1 AND sender_id=$2',c.id,sender);
+        if(checkoutCommand?.kind==='cancel'||checkoutCommand?.kind==='confirm'&&
+          await get("SELECT 1 FROM order_verifications WHERE channel_id=$1 AND sender_id=$2 AND code=$3 UNION ALL SELECT 1 FROM shop_orders WHERE channel_id=$1 AND sender_id=$2 AND code=$3",c.id,sender,checkoutCommand.code))
+          await run('UPDATE messenger_contacts SET active_cart=$3 WHERE channel_id=$1 AND sender_id=$2',c.id,sender,JSON.stringify(cartSnapshot({sets:[],reset:true})));
         await run(`UPDATE inbox_messages SET status='queued',reply=$2,automatic=1,automatic_ack=1,
           bot_category=$4,order_auto=TRUE,sales_sku=$3 WHERE id=$1`,item.id,reply,checkoutCommand?.sku??null,
           checkoutCommand?.kind==='buyIdentify'?'Chốt đơn · Hỏi sản phẩm':'Trợ lý bán hàng');
@@ -1161,8 +1162,13 @@ export async function replyTick(messaging=false) {
           if(!live||!plan?.order_management||!automationAllowed(plan,item.created)||!await currentMemory())return null;
           if(!await get("SELECT 1 FROM inbox_messages WHERE id=$1 AND status='sending' AND reply_claim_until=$2 FOR UPDATE",id,claimUntil))return null;
           const templates=checkoutTemplates(policy,live.order_templates);
-          const response=await continueCheckout(c.id,item.sender_id,item.text,activeCart(guard.active_cart),templates,proposal,policy.unifiedAgent?[]:live.order_cases)
-            ||(!proposal&&await changeMessage(c,item.sender_id,item.text,line=>orderReply(c.id,item.sender_id,item.text,templates,[],{kind:'buy',items:[line]})));
+          const cart=activeCart(guard.active_cart);
+          let response=await continueCheckout(c.id,item.sender_id,item.text,cart,templates,proposal,policy.unifiedAgent?[]:live.order_cases);
+          const hasDraft=cart?.sets?.length&&await get('SELECT 1 FROM order_drafts WHERE channel_id=$1 AND sender_id=$2 AND expires>$3',c.id,item.sender_id,Date.now());
+          // A cart edit is not a request to amend a prior order.
+          const refersToOrder=/\b(?:don|[a-f0-9]{16})\b/.test(item.text.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replaceAll('đ','d'));
+          if(!response&&!proposal&&(!cart?.sets?.length||hasDraft||refersToOrder))
+            response=await changeMessage(c,item.sender_id,item.text,line=>orderReply(c.id,item.sender_id,item.text,templates,[],{kind:'buy',items:[line]}));
           if(response&&batch)await run(`UPDATE inbox_messages SET agent_batch=agent_batch||'{"dispatch":true}'::jsonb WHERE id=$1`,id);
           return response;
         });
@@ -1178,7 +1184,7 @@ export async function replyTick(messaging=false) {
           }
           if(amendment)orderLookup=true;
           const tracking=amendment||c.page_purpose==='sales'&&plan.order_management&&await shipmentCustomerReply(c.id,item.sender_id,item.text,history);
-          result=tracking?(typeof tracking==='string'?{action:'reply',reply:tracking}:tracking):
+          result=tracking?(typeof tracking==='string'?{action:'reply',reply:tracking}:tracking.cartNotice?cartPrompt(tracking,prompt.bundle):tracking):
             await runSalesAgent(c,policy,item.text,{...prompt,recentReplies,customerName:c.message_personalize?await messengerName(c,item.sender_id):''});
           if(!amendment&&!await currentMemory())return finish('review','Bộ nhớ vừa thay đổi.');
           trace?.route(amendment?'order':tracking?'tracking':result?.bundle?.pendingChoice?'choice':result?.bundle?'quote':
@@ -1198,6 +1204,7 @@ export async function replyTick(messaging=false) {
             return finish('review','Kiểm tra lựa chọn trước khi đặt hàng.',review);
           const ordered=await applyTurn(result);
           if(!ordered)return finish('review','Kiểm tra cấu hình Hướng dẫn đặt hàng trong Đơn hàng.');
+          if(typeof ordered!=='string')return finish('review',ordered.reason??ordered.reply??'Shop cần kiểm tra lại đơn nháp.');
           item.reply=ordered;
           orderLookup=true;
           conversationReply=true;
@@ -1220,7 +1227,11 @@ export async function replyTick(messaging=false) {
           if(result.bundle&&result.bundle!==prompt.bundle)item.nextCart=cartSnapshot(result.bundle);
           item.reply=result.reply;
           conversationReply=true;
-        }else return finish('review',result?.action==='handoff'?result.reason??'AI agent chuyển shop xử lý.':null);
+        }else {
+          if(result?.action==='handoff'&&['choice_limit','notice_limit','delivery_limit'].includes(result.reasonCode))
+            await run('UPDATE messenger_contacts SET agent_resume_at=GREATEST(agent_resume_at,$3) WHERE channel_id=$1 AND sender_id=$2 AND last_inbound<=$4',c.id,item.sender_id,Date.now()+900000,item.created);
+          return finish('review',result?.action==='handoff'?result.reason??'AI agent chuyển shop xử lý.':null);
+        }
       }else{
         let semantic;
         try{

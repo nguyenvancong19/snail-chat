@@ -36,6 +36,28 @@ export function orderCommand(text) {
   return null;
 }
 
+// Delivery field order is customer-controlled. Keep commas inside addresses.
+export function deliveryParts(values) {
+  const fields={};
+  const fold=v=>v.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replaceAll('đ','d');
+  for(const raw of values){
+    const value=String(raw??'').trim();
+    if(!value)continue;
+    const phone=value.replace(/^(?:sđt|sdt|số điện thoại|đt)\s*:?\s*/iu,'').replace(/[\s().-]/g,'');
+    const address=value.replace(/^(?:địa chỉ(?: nhận hàng)?|gửi về|giao về|ship về)\s*:?\s*/iu,'');
+    const name=value.replace(/^(?:họ tên|người nhận|tên(?: người nhận)?)\s*:?\s*/iu,'');
+    let key,v;
+    if(/^(?:\+84|84|0)[35789]\d{8}$/.test(phone)){key='phone';v=canonicalPhone(phone)}
+    else if(/^(ghn|ghtk)$/i.test(value)){key='carrier';v=value.toLowerCase()}
+    else if(address!==value||(/\b(?:so|ngo|duong|pho|phuong|xa|quan|huyen|tinh|thanh pho|tp|ha noi|hcm)\b/.test(fold(value))&&(/\d|,/.test(value)||/^(?:ngo|duong|pho|phuong|xa|quan|huyen|tinh|thanh pho|tp) /.test(fold(value))))||/^\d+[\w/-]*\s+.{5,},.+/u.test(value)){key='address';v=address}
+    else if(/^[\p{L}][\p{L} .'-]{1,99}$/u.test(name)){key='name';v=name}
+    else return null;
+    if(fields[key]&&fields[key]!==v)return null;
+    fields[key]=v;
+  }
+  return fields;
+}
+
 export const caseFields={
   incoming:[],buyIdentify:[],buyResume:['code','name','sku','quantity','total'],productDetails:['name','sku','description'],identifyProduct:[],quote:['name','sku','price','stock'],buy:['name','sku','price','stock','quantity'],
   confirm:['name','sku','price','stock','quantity','total','code'], waiting:['code','customer'],
@@ -318,13 +340,15 @@ export async function orderReply(channelId,senderId,text,templates,cases=[],comm
       if(!prior)return reply('missingDetails',{});
       command={...command,parts:[prior.customer,prior.phone,prior.address]};
     }
-    const [customer,rawPhone,address]=command.parts;
+    const parsed=deliveryParts(command.parts);
+    const [customer,rawPhone,address]=parsed?.name&&parsed?.phone&&parsed?.address?[parsed.name,parsed.phone,parsed.address]:command.parts;
     const phone=canonicalPhone(rawPhone);
+    const carrier=parsed?.carrier??command.parts[3]?.toLowerCase();
     if((command.parts.length!==3&&!(policy?.route==='buyer'&&command.parts.length===4))||customer.length<2||customer.length>100||!phone||
       !address||address.length<8||address.length>350)return reply('invalidDetails',{});
     const code=orderCode();
     let freight=null;
-    try{freight=await quote(channelId,policy,items,address,command.parts[3]?.toLowerCase());}
+    try{freight=await quote(channelId,policy,items,address,carrier);}
     catch(error){
       await run('UPDATE order_drafts SET code=$3,customer=NULL,freight=NULL WHERE channel_id=$1 AND sender_id=$2',channelId,senderId,code);
       return error.status===422?error.message:'Chưa xác minh được cước hoặc kiện hàng. Shop cần kiểm tra trước khi chốt.';

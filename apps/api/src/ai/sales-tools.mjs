@@ -9,16 +9,26 @@ export function salesTools(products, previous, history=[]){
   };
 }
 export function cartSnapshot(state,now=Date.now()){
-  if(!Array.isArray(state?.sets)||!state.sets.length)return null;
-  return {state,expires:Math.min(now+1800000,(state.cartAt??state.pendingChoice?.at??now)+1800000)};
+  if(!Array.isArray(state?.sets)||!state.sets.length&&!state.prompt_count&&!state.reset)return null;
+  return {state,items:selectedCart(state)??[],stage:selectedCart(state)?'selected':state.sets.length?'offered':'clarify',updated_at:now,prompt_count:state.prompt_count??0,expires:Math.min(now+1800000,(state.cartAt??state.pendingChoice?.at??now)+1800000)};
 }
 export function activeCart(snapshot,now=Date.now()){
   if(!Number.isFinite(snapshot?.expires)||snapshot.expires<=now||snapshot.expires>now+1800000)return undefined;
   const state=snapshot.state;
-  if(!Array.isArray(state?.sets)||!state.sets.length||state.sets.length>6||
+  if(!Array.isArray(state?.sets)||!state.sets.length&&!state.prompt_count&&!state.reset||state.sets.length>6||
      !state.sets.every(set=>Array.isArray(set)&&set.length>0&&set.length<=12&&set.every(l=>typeof l?.sku==='string'&&Number.isInteger(l.quantity))))return undefined;
   if(state?.cartAt&&!selectedCart(state))return undefined;
   return state;
+}
+
+// Same bounded clarification counter for deterministic checkout and AI advice.
+export function cartPrompt(offer,previous){
+  const state=offer.bundle??offer.cartState??previous??{sets:[]};
+  const prompt_key=offer.promptKind??String(offer.reply??'').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replaceAll('đ','d').replace(/[^a-z0-9]+/g,' ').trim();
+  const prompt_count=previous?.prompt_key===prompt_key?(previous.prompt_count??0)+1:1;
+  if(prompt_count>=3)return {action:'handoff',reasonCode:'notice_limit',
+    reason:'Đã hỏi hai lần nhưng chưa rõ lựa chọn. Giỏ hiện tại: '+(selectedCart(state)??state.sets?.[state.selected-1]??[]).map(l=>l.sku+' '+(l.size??'')+' x'+l.quantity).join(', ')};
+  return {...offer,bundle:{...state,prompt_key,prompt_count}};
 }
 
 // A model proposal needs customer evidence. Structured selections have already

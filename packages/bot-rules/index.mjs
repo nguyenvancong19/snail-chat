@@ -199,10 +199,7 @@ export function decideBotReply(policy, text, {context = '', manualOnly = false, 
   if (containsBlockedPhrase(text,policy.blocked)) return {category:'Nội dung bị chặn', action:'blocked', reply:''};
   const candidates = policy.rules.filter((rule,index) => rule.enabled!==false &&
     (index===semanticIndex||(rule.action==='ignore'?containsBlockedPhrase(text,rule.include):rule.include.some(inCurrent))));
-  if (candidates.some((rule) => containsBlockedPhrase(text,rule.exclude))) {
-    return {category:'Khớp điều kiện bỏ qua', action:'blocked', reply:''};
-  }
-  const matches = candidates.filter((rule) => !rule.context.length || rule.context.some(inContext));
+  const matches = candidates.filter((rule) => !containsBlockedPhrase(text,rule.exclude) && (!rule.context.length || rule.context.some(inContext)));
   if (semanticIndex>=0&&!matches.includes(policy.rules[semanticIndex])) return {category:'Chờ người xử lý',action:'review',reply:''};
   const ignored=matches.find((rule)=>rule.action==='ignore');
   if(ignored)return {category:'Quy tắc bỏ qua · '+ignored.name,action:'blocked',reply:''};

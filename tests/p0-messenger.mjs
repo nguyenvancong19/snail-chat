@@ -64,12 +64,13 @@ CREATE TABLE order_verifications(channel_id text,code text,sender_id text,sku te
 for(const p of products)await run("INSERT INTO catalog_products(channel_id,sku,name,price,in_stock,size_stock,detail_images) VALUES ('a',$1,$2,$3,true,$4,'[]')",p.sku,p.name,p.price,JSON.stringify(p.size_stock))
 const c=await get('select * from channels')
 const sent=[],calls=[]
+let expectDraftBeforeSend=null;
 let interrupt=null
 const deps={automationPauseNote:()=>'',MetaError:Error,...batch,...store,s:x=>String(x??''),settings:{fb:{id:'123'}},messageWindow:86400000,receivedMessengerAttachments:a=>a??[],catalogQuestion:()=>false,orderCommand:()=>null,agentCanAnswer:(t,resume)=>t>resume&&now>=resume,agentTakeoverNote:'paused',shopFeatures:async()=>({feature_flags:{messages:true}}),automationAllowed:()=>true,messengerBotDecision:()=>({action:'auto'}),withoutFaqs:x=>x,agentEnabled:()=>true,queueEnabled:true,messengerEnabled:true,queueVerificationNotices:async()=>{},recall:async()=>null,decideBotReply:()=>({}),runSalesAgent:async(c,p,t)=>{calls.push(t);if(interrupt){const cb=interrupt;interrupt=null;await cb()}return {action:'reply',reply:'OK'}},skipRepeat:r=>r,activePage:()=>true,sendReply:async(c,item)=>{sent.push(item.sender_id);return {id:'out'+sent.length}},ensure:(v,n,m)=>{if(!v)throw Error(m)},workActor:()=>({}),AppError:Error}
 Object.assign(deps,flow,{shopFeatures:async()=>({order_management:true,feature_flags:{messages:true}}),
  shipmentCustomerReply:async()=>null,
  runSalesAgent:async(c,p,t,opts)=>{calls.push(t);return runSalesAgent(c,p,t,{...opts,previewDocuments:[{purpose:'general',content:'Tư vấn'}]})},
- sendReply:async(c,item)=>{sent.push(item.reply);return {id:'out'+sent.length}}})
+ sendReply:async(c,item)=>{if(item.sender_id===expectDraftBeforeSend)assert.ok(await get('SELECT 1 FROM order_drafts WHERE channel_id=$1 AND sender_id=$2',c.id,item.sender_id),'must persist draft before sending');sent.push(item.reply);return {id:'out'+sent.length}}})
 const list=['1 quần âu size 30','1 áo sơ mi xanh nhạt size M','1 áo blazer size M']
 await db.exec(`
 ALTER TABLE messenger_contacts ADD COLUMN IF NOT EXISTS memory_note text,ADD COLUMN IF NOT EXISTS memory_note_at bigint;
@@ -230,6 +231,66 @@ assert.equal((await draftFor('14')).freight.total,1307000);
  const after=JSON.stringify(await Promise.all(['order_drafts','shop_orders','catalog_products'].map(t=>all('select * from '+t))));
  assert.equal(after,before);
  console.log('PASS budget recommendation through batch, saved offers, no checkout or stock changes');
+}
+// Full regression: budget -> PA + sizes in one batch -> draft -> reordered delivery.
+{
+ const before=await all('select * from shop_orders');
+ // Give the first offered white shirt size M for this positive test.
+ await run("UPDATE catalog_products SET size_stock=size_stock||'{\"M\":4}'::jsonb WHERE sku='SM101'");
+ global.testModel={action:'reply',stage:'consult',groups:['ao so mi','quan au'],reply:'Với ngân sách 1tr5, mình chọn bộ công sở nhé.'};
+ const quote=await turn('16','tôi có 1tr5, tư vấn bộ công sở');
+ assert.match(quote,/Phương án 1/);
+ const saved=(await get("SELECT active_cart FROM messenger_contacts WHERE sender_id='16'")).active_cart;
+ assert.ok(saved.state.sets[0].length>=2);
+ const expected=saved.state.sets[0].map(l=>l.sku);
+ // Model tries to ask for delivery rather than call checkout; backend must create draft.
+ global.testModel={action:'reply',stage:'checkout',reply:'Shop đã chốt đơn, cho em xin số điện thoại nhé.'};
+ expectDraftBeforeSend='16';
+ await turn('16','chốt cho tôi phương án PA 1 đi','áo thì lấy size M còn quần thì lấy cỡ 30');
+ expectDraftBeforeSend=null;
+ let draft=await draftFor('16');
+ assert.ok(draft,'draft exists before bot asks for information');
+ assert.deepEqual(draft.items.map(l=>l.sku),expected);
+ assert.ok(draft.items.every(l=>l.size===(l.sku.startsWith('QA')?'30':'M')));
+ assert.match(await turn('16','Nguyễn Văn An | 23 Đức Diễn, Phú Diễn, Hà Nội | 0900000000'),/XÁC NHẬN/);
+ draft=await draftFor('16');
+ assert.equal(draft.customer,'Nguyễn Văn An');
+ assert.equal(draft.phone,'0900000000');
+ assert.equal(draft.address,'23 Đức Diễn, Phú Diễn, Hà Nội');
+ assert.deepEqual(await all('select * from shop_orders'),before);
+ global.testModel=null;
+ console.log('PASS combined budget, PA + sizes, actual draft before reply, reordered delivery');
+}
+{
+ await turn('17',basket);
+ global.testModel={action:'reply',stage:'checkout',reply:'Cho em xin số điện thoại để lên đơn nhé.'};
+ await turn('17','lên đơn cho tôi đi');
+ assert.ok(await draftFor('17'));
+ assert.match(await turn('17','0900000000'),/họ tên người nhận/);
+ const final=await turn('17','23 Đức Diễn, Phú Diễn, Hà Nội');
+ assert.match(final,/họ tên người nhận/);
+ assert.doesNotMatch(final,/số điện thoại|địa chỉ giao hàng|muốn đặt những món nào/iu);
+ assert.equal((await draftFor('17')).delivery_fields.phone,'0900000000');
+ assert.equal((await draftFor('17')).delivery_fields.address,'23 Đức Diễn, Phú Diễn, Hà Nội');
+ assert.match(await turn('17','nguyễn văn an'),/XÁC NHẬN/);
+ global.testModel=null;
+ console.log('PASS split phone/address/name, checkout survives model reply');
+}
+{
+ await turn('18',basket);
+ await turn('18','lên đơn cho tôi đi');
+ await turn('18','0900000000');
+ await turn('18','0900000000');
+ const count=sent.length;
+ await push('18','0900000000');
+ now+=13500;await tick();
+ assert.equal(sent.length,count,'third identical missing-fields question is not sent');
+ const last=await get("SELECT status,reply_error FROM inbox_messages WHERE sender_id='18' ORDER BY created DESC LIMIT 1");
+ assert.equal(last.status,'review');
+ assert.match(last.reply_error,/còn thiếu/);
+ assert.ok(await draftFor('18'));
+ assert.ok((await get("SELECT agent_resume_at FROM messenger_contacts WHERE sender_id='18'")).agent_resume_at>now);
+ console.log('PASS bounded repeated missing-field prompts, handoff, draft retained');
 }
 await db.close();
 console.log('PASS checkout, amendments, split details, disabled memory, isolation');

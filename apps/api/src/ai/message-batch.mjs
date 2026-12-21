@@ -20,12 +20,11 @@ export async function cancelBatch(channel,sender,through=Number.MAX_SAFE_INTEGER
  return old;
 }
 export async function takePending(channel,sender){
- const old=await get(`SELECT agent_batch,status FROM inbox_messages WHERE channel_id=$1 AND sender_id=$2
+ const old=await get(`SELECT id,agent_batch,status FROM inbox_messages WHERE channel_id=$1 AND sender_id=$2
   AND agent_batch IS NOT NULL AND automatic=1 AND status IN ('queued','sending')
   AND NOT (agent_batch ? 'dispatch') FOR UPDATE`,channel,sender);
  if(!old)return null;
- await cancelBatch(channel,sender);
- return {...old.agent_batch,retries:old.agent_batch.retries+Number(old.status==='sending')};
+ return {...old.agent_batch,previousId:old.id,retries:old.agent_batch.retries+Number(old.status==='sending')};
 }
 export async function enqueueBatch(c,id,old,now=Date.now()){
  const {seconds,limit,enabled}=behavior(c);
@@ -34,11 +33,16 @@ export async function enqueueBatch(c,id,old,now=Date.now()){
  const retries=old?.retries??0;
  if(ids.length>20||retries>2){
   await run("UPDATE inbox_messages SET reply_error='Khách nhắn liên tục. Nhân viên cần xem lại hội thoại.' WHERE id=$1",id);
+  if(old?.previousId)await cancelPrevious(old.previousId);
   return;
  }
  const due=!enabled||ids.length===20?now:Math.min(start+limit*1000,now+seconds*1000);
  await run(`UPDATE inbox_messages SET status='queued',automatic=1,automatic_ack=1,conversation_ai=true,
   agent_batch=$2,bot_category='AI agent' WHERE id=$1`,id,JSON.stringify({ids,start,due,retries}));
+ if(old?.previousId)await cancelPrevious(old.previousId);
+}
+async function cancelPrevious(id){
+ await run("UPDATE inbox_messages SET status='review',automatic=0,automatic_ack=0,reply=NULL,bot_suggestion=NULL,reply_claim_until=0,conversation_ai=false,agent_batch=NULL,bot_category='' WHERE id=$1 AND NOT (agent_batch ? 'dispatch')",id);
 }
 export async function readBatch(item){
  const rows=await all(`SELECT id,remote_id,text,attachments,inbound_quote_mid FROM inbox_messages

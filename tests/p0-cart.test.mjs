@@ -57,3 +57,27 @@ test('one retry on ambiguous choice and selection by number',async()=>{
  assert.equal((await ask('lấy cái màu tối hơn',first.bundle)).action,'handoff');
  assert.equal((await ask('2',first.bundle)).bundle.sets[0][0].sku,state.sets[1][0].sku);
 });
+test('PA aliases plus combined sizes do not depend on model metadata',async()=>{
+ const offer={sets:[[...quote.bundle.sets[0].slice(0,2).map(l=>({...l,size:null}))],
+   [quote.bundle.sets[0][2]]],cap:{max:1500000,min:0}};
+ for(const pa of ['PA 1','pa1','phương án 1','phương án số 1','phương án PA 1']){
+  const r=await ask('chốt cho tôi '+pa+' đi\náo thì lấy size M còn quần thì lấy cỡ 30',offer);
+  assert.equal(r.action,'buy',pa);
+  assert.deepEqual(r.items.map(l=>l.size),['30','M']);
+ }
+ const variants=products.map(p=>p.sku==='QA101'?{...p,size_stock:{30:1,32:1}}:p);
+ const partial=await advise({text:'chốt PA 1\náo size M',previous:offer,products:variants});
+ assert.equal(partial.action,'reply');
+ assert.equal(partial.bundle.selected,1);
+ assert.equal(partial.bundle.sets[0][1].size,'M');
+ const final=await advise({text:'quần cỡ 30',previous:partial.bundle,products:variants});
+ assert.equal(final.action,'buy');
+ assert.deepEqual(final.items.map(l=>l.size),['30','M']);
+});
+test('choosing plan and specifying sizes without checkout creates a selection only',async()=>{
+ const offer={sets:[quote.bundle.sets[0].slice(0,2),[quote.bundle.sets[0][2]]]};
+ const result=await ask('chọn PA 1, áo thì lấy size M còn quần thì lấy cỡ 30',offer);
+ assert.equal(result.action,'reply');
+ assert.equal(result.bundle.selected,1);
+ assert.ok(result.bundle.cartAt);
+});
