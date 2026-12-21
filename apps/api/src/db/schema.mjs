@@ -306,6 +306,7 @@ export const schema = `
     PRIMARY KEY (channel_id,sender_id)
   );
   ALTER TABLE messenger_contacts ADD COLUMN IF NOT EXISTS active_cart JSONB;
+  ALTER TABLE messenger_contacts ADD COLUMN IF NOT EXISTS pending_delivery JSONB;
   ALTER TABLE messenger_contacts ADD COLUMN IF NOT EXISTS display_name TEXT;
   ALTER TABLE messenger_contacts ADD COLUMN IF NOT EXISTS profile_refresh_at BIGINT NOT NULL DEFAULT 0;
   CREATE INDEX IF NOT EXISTS inbox_messages_sender ON inbox_messages(channel_id,sender_id,created DESC);

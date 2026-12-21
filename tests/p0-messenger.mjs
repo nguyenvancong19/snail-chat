@@ -78,7 +78,7 @@ const products=[
 const flow=await import(dir+'orders/order-flow.mjs')
 const {runSalesAgent}=await import(dir+'ai/sales-agent.mjs')
 await db.exec(`
-ALTER TABLE messenger_contacts ADD active_cart jsonb,ADD memory_revision int default 0, ADD memory_since bigint default 0; CREATE TABLE shop_orders(channel_id text,sender_id text,code text,customer text,phone text,address text,created bigint,archived_at bigint,status text);
+ALTER TABLE messenger_contacts ADD active_cart jsonb,ADD pending_delivery jsonb,ADD memory_revision int default 0, ADD memory_since bigint default 0; CREATE TABLE shop_orders(channel_id text,sender_id text,code text,customer text,phone text,address text,created bigint,archived_at bigint,status text);
 ALTER TABLE channels ADD shipping_policy jsonb, ADD memory_days int default 15, ADD memory_staff bool default true, ADD memory_preferences bool default true,ADD memory_delivery bool default false,ADD memory_since bigint default 0;
 UPDATE channels SET orders_enabled=true,order_cases='[]',order_templates='{}',message_bot_policy=message_bot_policy||'{"rules":[]}'::jsonb;
 ALTER TABLE catalog_products ADD size_stock jsonb,ADD description text,ADD parcel jsonb;
@@ -535,5 +535,58 @@ for(const [sender,answers,outOfOrder] of [
  assert.match(last.reply_error,/TL101.*110CM/);
 }
 console.log('PASS unit size combo and delivery permutations through Messenger worker');
+for(const [sender,request] of [
+ ['51','tôi đặt 1 cà vạt xanh mã CV101 145cm'],
+ ['52','tôi muốn mua 1 cà vạt xanh mã CV101 145cm']
+]){
+ expectDraftBeforeSend=sender;
+ await turn(sender,request);
+ expectDraftBeforeSend=null;
+ assert.deepEqual((await draftFor(sender)).items.map(l=>[l.sku,l.size,l.quantity]),[['CV101','145CM',1]]);
+}
+{
+ const sender='53';
+ assert.match(await turn(sender,'tôi đặt 1 áo polo PL101'),/size/i);
+ const {active_cart}=await get('SELECT active_cart FROM messenger_contacts WHERE sender_id=$1',sender);
+ assert.equal(active_cart.state.checkoutPending,true);
+ assert.equal(active_cart.state.sets[0][0].sku,'PL101');
+ assert.equal(await draftFor(sender),undefined);
+ expectDraftBeforeSend=sender;
+ await turn(sender,'lấy size L');
+ expectDraftBeforeSend=null;
+ assert.deepEqual((await draftFor(sender)).items.map(l=>[l.sku,l.size,l.quantity]),[['PL101','L',1]]);
+}
+{
+ const sender='54',phone='0900000000',name='công cgin',address='số nhà 23 đường đức diễn, phường phú diễn, thành phố Hà Nội';
+ await turn(sender,'sdt: '+phone,'tên người nhận: '+name);
+ assert.equal(await draftFor(sender),undefined);
+ expectDraftBeforeSend=sender;
+ const response=await turn(sender,'tôi đặt 1 cà vạt xanh mã CV101 145cm');
+ expectDraftBeforeSend=null;
+ assert.match(response,/địa chỉ giao hàng/iu);
+ assert.doesNotMatch(response,/họ tên|số điện thoại/iu);
+ const draft=await draftFor(sender);
+ assert.equal(draft.delivery_fields.phone,phone);
+ assert.equal(draft.delivery_fields.name,name);
+ assert.match(await turn(sender,address),/XÁC NHẬN/);
+ const saved=await draftFor(sender);
+ assert.equal(saved.phone,phone);
+ assert.equal(saved.customer,name);
+ assert.equal(saved.address,address);
+ assert.deepEqual(saved.items.map(l=>[l.sku,l.size,l.quantity]),[['CV101','145CM',1]]);
+ assert.equal((await get('SELECT pending_delivery FROM messenger_contacts WHERE sender_id=$1',sender)).pending_delivery,null);
+}
+{
+ const sender='55',address='số nhà 23 đường đức diễn, phường phú diễn, thành phố Hà Nội';
+ await turn(sender,'sdt: 0900000000','tên người nhận: Nguyễn Văn An');
+ expectDraftBeforeSend=sender;
+ assert.match(await turn(sender,'tôi đặt 1 cà vạt xanh mã CV101 145cm',address),/XÁC NHẬN/);
+ expectDraftBeforeSend=null;
+ const saved=await draftFor(sender);
+ assert.equal(saved.phone,'0900000000');
+ assert.equal(saved.customer,'Nguyễn Văn An');
+ assert.equal(saved.address,address);
+}
+console.log('PASS single SKU, size and delivery before checkout');
 await db.close();
 console.log('PASS checkout, amendments, split details, disabled memory, isolation');

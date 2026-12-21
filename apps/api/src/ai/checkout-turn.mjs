@@ -1,7 +1,7 @@
 import {outstanding} from '../orders/amendments.mjs';
 import {all,get,run} from '../db/store.mjs';
 import {canonicalPhone,deliveryParts,orderCommand,orderReply} from '../orders/order-flow.mjs';
-import {selectedCart, selectedPurchase, resumeSizeCheckout} from './bundles.mjs';
+import {selectedCart, selectedPurchase, resumeSizeCheckout, hasListedPurchase, listedCart} from './bundles.mjs';
 import {salesTools,draftCartSnapshot} from './sales-tools.mjs';
 export {activeCart,cartSnapshot,cartPrompt} from './sales-tools.mjs';
 
@@ -42,6 +42,7 @@ export function splitDelivery(text){
    if(phone)put('phone',phone[1]);
    else if(address)put('address',address[1]);
    else if(name)put('name',name[1]);
+   else if(/^(?:so nha|so \d|ngo|ngach|duong|pho|thon|xom)\s/.test(fold(line))&&deliveryParts([line])?.address)put('address',line);
    else if(/^(ghn|ghtk)$/i.test(line))put('carrier',line);
    else remaining.push(line);
  }
@@ -66,19 +67,25 @@ export async function continueCheckout(id,sender,text,bundle,templates,proposal=
   blocked:code=>outstanding(id,code,'draft'),
   policy:async()=>(await get('SELECT shipping_policy FROM channels WHERE id=$1',id))?.shipping_policy,
   save:(fields,refresh=false)=>run('UPDATE order_drafts SET delivery_fields=$3,expires=CASE WHEN $4 THEN GREATEST(expires,$5) ELSE expires END WHERE channel_id=$1 AND sender_id=$2 AND customer IS NULL',id,sender,JSON.stringify(fields),refresh,Date.now()+1800000),
+  pending:async()=>{
+    const value=(await get('SELECT pending_delivery FROM messenger_contacts WHERE channel_id=$1 AND sender_id=$2',id,sender))?.pending_delivery;
+    return value?.expires>Date.now()?value.fields:{};
+  },
+  savePending:fields=>run('UPDATE messenger_contacts SET pending_delivery=$3 WHERE channel_id=$1 AND sender_id=$2',id,sender,
+    fields?JSON.stringify({fields,expires:Date.now()+1800000}):null),
   canRecover:async code=>!await get("SELECT 1 FROM order_verifications WHERE channel_id=$1 AND sender_id=$2 AND (code=$3 OR status IN ('pending','verified')) UNION ALL SELECT 1 FROM shop_orders WHERE channel_id=$1 AND sender_id=$2 AND code=$3",id,sender,code??null)
  });
 }
 
 // The simulator supplies an isolated adapter. No implicit fallbacks to live writes.
-export async function checkoutTurn(text,bundle,proposal,{current,catalog,submit,blocked,policy:shipping,save,canRecover=async()=>false}){
+export async function checkoutTurn(text,bundle,proposal,{current,catalog,submit,blocked,policy:shipping,save,pending=async()=>({}),savePending=async()=>{},canRecover=async()=>false}){
  if(/[?？]/.test(text))return null;
  const {parts,remaining,invalid}=splitDelivery(text);
  let d=await current();
  let prior=d?.delivery_fields??{};
  const lines=selectedCart(bundle);
  const recoverable=!d&&lines&&(bundle?.draftCode||bundle?.checkoutPending);
- if(!proposal&&!d&&!lines&&!Object.keys(parts).length&&!invalid&&!remaining.some(t=>orderCommand(t)?.kind==='buy')&&!text.includes('×'))return null;
+ if(!proposal&&!d&&!lines&&!Object.keys(parts).length&&!invalid&&!remaining.some(t=>orderCommand(t)?.kind==='buy')&&!text.includes('×')&&!hasListedPurchase(text))return null;
  // Bare names and street lines are only meaningful in a delivery turn.
  if(!d?.customer&&(d||lines)){
    const inferred={};
@@ -97,7 +104,14 @@ export async function checkoutTurn(text,bundle,proposal,{current,catalog,submit,
    }
  }
  if(invalid&&!d&&!lines)return 'Bạn kiểm tra lại thông tin nhận hàng giúp shop nhé.';
- const hasDetails=Object.keys(parts).length>0;
+ let hasDetails=Object.keys(parts).length>0;
+ if(!d&&hasDetails){
+   const fields={...await pending(),...parts};
+   await savePending(fields);
+   if(!remaining.length&&!recoverable)return lines
+     ?'Shop đã ghi nhận thông tin nhận hàng. Bạn xác nhận chốt giỏ đã chọn nhé.'
+     :'Shop đã ghi nhận thông tin nhận hàng. Bạn muốn đặt món nào ạ?';
+ }
  if(!hasDetails&&!remaining.length&&!invalid)return null;
  if(!d&&lines&&bundle?.draftCode&&(hasDetails||selectedPurchase(remaining.join('\n')))&&!await canRecover(bundle.draftCode))
    return {action:'handoff',reasonCode:'draft_conflict',reason:'Đơn trước có thể đã được xác nhận. Nhân viên kiểm tra lại để không tạo đơn trùng.'};
@@ -111,6 +125,9 @@ export async function checkoutTurn(text,bundle,proposal,{current,catalog,submit,
    d=await current();
    if(!d)return missingDraftReply(answer);
    prior=d.delivery_fields??{};
+   Object.assign(parts,{...await pending(),...parts});
+   await save({...prior,...parts},true);
+   await savePending(null);
  }
  if(remaining.length){
    const request=remaining.join('\n');
@@ -140,6 +157,11 @@ export async function checkoutTurn(text,bundle,proposal,{current,catalog,submit,
    }
    let purchase;
    const choice=selectedPurchase(request);
+   if(!proposal&&!d&&!choice&&!command&&hasListedPurchase(request)){
+     const checked=listedCart(request,await catalog(),bundle);
+     if(checked?.action==='buy')proposal=checked;
+     else if(checked)return checked;
+   }
    if(!proposal&&!d&&hasDetails&&bundle&&!choice&&!command){
      const checked=await salesTools(await catalog(),bundle).consult(request);
      if(checked?.action==='buy')proposal=checked;
@@ -162,6 +184,11 @@ export async function checkoutTurn(text,bundle,proposal,{current,catalog,submit,
      d=await current();
      if(!d)return missingDraftReply(reply);
      prior=d.delivery_fields??{};
+     const carried=await pending();
+     Object.assign(parts,{...carried,...parts});
+     hasDetails=Object.keys(parts).length>0;
+     if(hasDetails)await save({...prior,...parts},true);
+     await savePending(null);
      if(!hasDetails){
        await save({...d.delivery_fields,prompt_key:deliveryKey,prompt_count:0});
        return reply;

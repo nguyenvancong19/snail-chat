@@ -188,3 +188,26 @@ test('dimension codes with mm, kg and ml use the matching catalog variant',async
  assert.equal(result.action,'buy');
  assert.deepEqual(result.items.map(l=>l.size),['10MM','1.5KG','500ML']);
 });
+
+test('single-SKU checkout shares catalog validation and pending size with bundles',async()=>{
+ const goods=[
+  {sku:'CV101',name:'Cà vạt xanh đậm',size_stock:{'145CM':10}},
+  {sku:'PL101',name:'Áo polo nam',size_stock:{M:3,L:6}}
+ ].map(p=>({...p,in_stock:true,price:99000}));
+ for(const text of [
+  'tôi đặt 1 cà vạt xanh mã CV101 145cm',
+  'tôi muốn mua 1 cà vạt xanh mã CV101 145cm',
+  'lấy cho tôi 1 CV101 size:145cm'
+ ]){
+  const result=await advise({text,products:goods});
+  assert.equal(result.listedCart,true,text);
+  assert.deepEqual(result.items.map(l=>[l.sku,l.size,l.quantity]),[['CV101','145CM',1]]);
+ }
+ const pending=await advise({text:'tôi đặt 1 áo polo PL101',products:goods});
+ assert.equal(pending.bundle.checkoutPending,true);
+ assert.equal(pending.bundle.sets[0][0].sku,'PL101');
+ const sized=await advise({text:'lấy size L',products:goods,previous:pending.bundle});
+ assert.equal(sized.action,'buy');
+ assert.deepEqual(sized.items.map(l=>[l.sku,l.size,l.quantity]),[['PL101','L',1]]);
+ assert.notEqual((await advise({text:'tôi đặt 1 cà vạt xanh mã ZZ999 145cm',products:goods}))?.action,'buy');
+});
