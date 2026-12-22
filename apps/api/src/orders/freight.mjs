@@ -1,4 +1,4 @@
-import {ghtkJson} from './ghtk.mjs';
+import {ghtkJson,ghtkPickupProvince} from './ghtk.mjs';
 import {ensure,string,choicesOf} from '../http/validation.mjs';
 import {all,get,run} from '../db/store.mjs';
 const amount=(x,max=1000000000,min=0)=>ensure(Number.isSafeInteger(x)&&x>=min&&x<=max,400,'Giá trị ngoài giới hạn. Kiểm tra số tiền, cân nặng và kích thước.')&&x;
@@ -79,8 +79,10 @@ export async function rate(c,p,d,address,box,subtotal,onDiagnostic){
  }
  const {district,...destinationFields}=ghtkDestination(address);
  const o=p.origin;
- // With a saved warehouse, let GHTK resolve its address from the warehouse ID.
- const pickup=o.address_id?{pick_address_id:o.address_id}:{
+ const province=ghtkPickupProvince(o);
+ const pickup=o.address_id?{pick_address_id:o.address_id,
+  ...(province?{pick_province:province}:{}),...(o.ward?{pick_ward:o.ward}:{})
+ }:{
   ...(o.address?{pick_address:o.address}:{}),...(o.province?{pick_province:o.province}:{}),
   ...(o.district?{pick_district:o.district}:{}),...(o.ward?{pick_ward:o.ward}:{})
  };

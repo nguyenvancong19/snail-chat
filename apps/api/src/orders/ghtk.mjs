@@ -95,6 +95,17 @@ export async function ghtkLookup(connection,operation,input){
  return ghtkJson(connection,'/services/shipment/'+operation,{query,permission:deliver?'Lấy danh sách ca giao dự kiến':'Lấy danh sách ca lấy dự kiến'});
 }
 
+export function ghtkPickupProvince(origin){
+ if(origin.province)return origin.province;
+ const parts=(origin.address??'').split(',').map(part=>part.trim());
+ const last=parts.at(-1);
+ // The formatted warehouse address ends in the province, often without a prefix.
+ if(parts.length>=3&&/^[\p{L}]+(?:[ .-]+[\p{L}]+)*$/u.test(last)&&
+    parts.slice(1,-1).some(part=>/^(?:phường|xã|thị trấn)\s+/iu.test(part))&&
+    !/^(?:phường|xã|thị trấn|quận|huyện|thị xã)\s+/iu.test(last))return last;
+ return parts.slice(1).find(part=>/^(?:tỉnh|thành phố|tp\.?)\s+/iu.test(part));
+}
+
 export async function ghtkWarehouses(connection){
  const {data}=await ghtkLookup(connection,'warehouses',{});
  ensure(Array.isArray(data),502,'GHTK chưa trả danh sách kho hợp lệ.');
@@ -110,7 +121,7 @@ export async function ghtkWarehouses(connection){
   // Some GHTK warehouse responses only expose the formatted address.
   const parts=address.split(',').map(part=>part.trim()).slice(1);
   origin.ward ||= parts.find(part=>/^(?:phường|xã|thị trấn)\s+/iu.test(part));
-  origin.province ||= parts.find(part=>/^(?:tỉnh|thành phố|tp\.?)\s+/iu.test(part));
+  origin.province ||= ghtkPickupProvince(origin);
   origin.district ||= parts.find(part=>/^(?:quận|huyện|thị xã)\s+/iu.test(part));
   return [Object.fromEntries(Object.entries(origin).filter(([,value])=>value))];
  });
