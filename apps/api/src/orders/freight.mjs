@@ -79,10 +79,12 @@ export async function rate(c,p,d,address,box,subtotal){
  }
  const {district,...destinationFields}=ghtkDestination(address);
  const o=p.origin;
- const query=new URLSearchParams({...destinationFields,...(district?{district}:{}),
-  ...(o.address_id?{pick_address_id:o.address_id}:{}),
+ // With a saved warehouse, let GHTK resolve its address from the warehouse ID.
+ const pickup=o.address_id?{pick_address_id:o.address_id}:{
   ...(o.address?{pick_address:o.address}:{}),...(o.province?{pick_province:o.province}:{}),
-  ...(o.district?{pick_district:o.district}:{}),...(o.ward?{pick_ward:o.ward}:{}),
+  ...(o.district?{pick_district:o.district}:{}),...(o.ward?{pick_ward:o.ward}:{})
+ };
+ const query=new URLSearchParams({...destinationFields,...(district?{district}:{}),...pickup,
   weight:String(box.weight),value:String(subtotal),transport:'road'});
  const {fee}=await ghtkJson(c,'/services/shipment/fee',{query,permission:'Tính phí'});
  ensure(fee?.delivery!==false,422,'GHTK báo chưa hỗ trợ tuyến lấy và giao hàng này. Shop cần kiểm tra lại hai địa chỉ hoặc chọn hãng khác.');
