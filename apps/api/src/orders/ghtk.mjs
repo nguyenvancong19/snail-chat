@@ -1,3 +1,4 @@
+import {shippingError} from './delivery-address.mjs';
 import {unseal} from '../auth/crypto.mjs';
 import {AppError,choicesOf,ensure,string} from '../http/validation.mjs';
 
@@ -47,7 +48,7 @@ export async function ghtkJson(connection,path,options){
  if(!response.ok||data?.success!==true){
   if(options.missingDistrict&&path==='/services/shipment/order'&&response.ok&&
      (data?.fee?.delivery===false||/\b(?:district|receiver_district|to_district)\b|quận\s*[/,]\s*huyện|quận hoặc huyện/iu.test(data?.message??'')))
-   throw new AppError(422,ghtkDistrictHint);
+   throw ghtkRouteError(false);
 
   if(feeRequest){
    const message=typeof data?.message==='string'?data.message.normalize('NFC').toLowerCase():'';
@@ -67,7 +68,13 @@ export async function ghtkJson(connection,path,options){
     address:'GHTK báo lỗi địa chỉ khi tính phí. Shop kiểm tra điểm lấy hàng và phường/xã, tỉnh/thành của địa chỉ giao.',
     unknown:'GHTK chưa chấp nhận thao tác «Tính phí». Shop kiểm tra báo cước trong phần Hãng vận chuyển.'
    };
-   throw Object.assign(new AppError(422,hints[reason]),{diagnostic});
+   const missingFields=reason==='address'&&!/pick_|lấy hàng/u.test(message)
+    ?/\b(?:district|to_district)\b|quận\s*[/,]\s*huyện|quận hoặc huyện/iu.test(message)&&options.missingDistrict?['district']:
+     /thiếu (?:tên )?(?:phường|xã)|(?:ward).{0,16}required/u.test(message)?['ward']:[]
+    :[];
+   const error=missingFields[0]==='district'?ghtkRouteError(false):
+    shippingError(missingFields[0]==='ward'?'MISSING_WARD':reason==='address'?'UNRESOLVED_ADDRESS':'CARRIER_ERROR',hints[reason],missingFields);
+   throw Object.assign(error,{diagnostic});
   }
   throw new AppError(422,'GHTK chưa chấp nhận thao tác «'+options.permission+'». Kiểm tra dữ liệu và quyền của token.');
  }
@@ -111,6 +118,27 @@ export function ghtkPickupFields(origin){
 }
 
 export const ghtkDistrictHint='GHTK chưa hỗ trợ tuyến với địa chỉ giao hiện tại. Bạn bổ sung quận/huyện nếu có hoặc nhờ shop kiểm tra lại kho lấy hàng.';
+
+export function ghtkRouteError(district){
+ return district?shippingError('UNRESOLVED_ADDRESS','GHTK báo chưa hỗ trợ tuyến lấy và giao hàng này. Shop cần kiểm tra lại hai địa chỉ.'):
+  shippingError('MISSING_DISTRICT',ghtkDistrictHint,['district']);
+}
+
+// Use verified legacy mappings only. Wards can span former districts.
+const localityKey=value=>String(value??'').normalize('NFC').trim().toLowerCase()
+ .replace(/^(?:thành phố|tp\.?|tỉnh|phường|xã|thị trấn|đặc khu)\s+/u,'').replace(/\s+/g,' ');
+let configuredDistricts=[];
+try{
+ const entries=JSON.parse(process.env.GHTK_LEGACY_DISTRICTS||'[]');
+ if(Array.isArray(entries))configuredDistricts=entries;
+}catch{console.warn('GHTK_LEGACY_DISTRICTS không phải JSON hợp lệ.');}
+export function resolveGhtkDistrict(address,entries=configuredDistricts){
+ if(address.district)return address;
+ const districts=new Set(entries.filter(entry=>entry&&
+  localityKey(entry.province)===localityKey(address.province)&&localityKey(entry.ward)===localityKey(address.ward)&&
+  typeof entry.district==='string'&&/^[\p{L}0-9 .-]{2,80}$/u.test(entry.district.trim())).map(entry=>entry.district.trim()));
+ return districts.size===1?{...address,district:[...districts][0]}:address;
+}
 
 export function ghtkPickupProvince(origin){
  if(origin.province)return origin.province;

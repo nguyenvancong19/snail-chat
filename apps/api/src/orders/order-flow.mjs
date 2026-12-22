@@ -1,4 +1,6 @@
-import {quote,summary,feeHint} from './freight.mjs';
+import {deliveryAddressLabel} from './delivery-address.mjs';
+import {checkoutResponse} from './checkout-response.mjs';
+import {quote,summary,feeHint,carrierCodes} from './freight.mjs';
 import {checkLine,stockText,sizeKey} from '../catalog/inventory.mjs';
 import { randomBytes } from 'node:crypto';
 import { all, get, run } from '../db/store.mjs';
@@ -44,11 +46,11 @@ export function deliveryParts(values) {
     const value=String(raw??'').trim();
     if(!value)continue;
     const phone=value.replace(/^(?:sđt|sdt|số điện thoại|đt)\s*:?\s*/iu,'').replace(/[\s().-]/g,'');
-    const address=value.replace(/^(?:địa chỉ(?: nhận hàng)?|gửi về|giao về|ship về)\s*:?\s*/iu,'');
+    const address=deliveryAddressLabel.exec(value)?.[1]??value;
     const name=value.replace(/^(?:họ tên|người nhận|tên(?: người nhận)?)\s*:?\s*/iu,'');
     let key,v;
     if(/^(?:\+84|84|0)[35789]\d{8}$/.test(phone)){key='phone';v=canonicalPhone(phone)}
-    else if(/^(ghn|ghtk)$/i.test(value)){key='carrier';v=value.toLowerCase()}
+    else if(carrierCodes.includes(value.toLowerCase())){key='carrier';v=value.toLowerCase()}
     else if(address!==value||(/\b(?:so|ngo|ngach|duong|pho|thon|xom|phuong|xa|quan|huyen|tinh|thanh pho|tp|ha noi|hcm)\b/.test(fold(value))&&(/\d|,/.test(value)||/^(?:so nha|so|ngo|ngach|duong|pho|thon|xom|phuong|xa|quan|huyen|tinh|thanh pho|tp) /.test(fold(value))))||/^\d+[\w/-]*\s+.{5,},.+/u.test(value)){key='address';v=address}
     else if(/^[\p{L}][\p{L} .'-]{1,99}$/u.test(name)){key='name';v=name}
     else return null;
@@ -142,8 +144,8 @@ async function priorDelivery(channelId,senderId,now){
 async function deliveryPrompt(channelId,senderId,code,now,original){
   const policy=(await get('SELECT shipping_policy FROM channels WHERE id=$1',channelId))?.shipping_policy;
   if(policy){
-    original+='\n'+feeHint(policy)+' Địa chỉ gồm số nhà và đường, phường/xã, '+(['buyer','ghtk','cheapest'].includes(policy.route)?'quận/huyện, ':'')+'tỉnh/thành.';
-    if(policy.route==='buyer')return original+' Gửi theo mẫu Họ tên | Số điện thoại | Địa chỉ | GHN hoặc GHTK.';
+    original+='\n'+feeHint(policy)+' Địa chỉ gồm số nhà và đường, phường/xã, '+'tỉnh/thành.';
+    if(policy.route==='buyer')return original+' Bạn có thể gửi từng thông tin riêng. Nếu shop có nhiều hãng, hãy chọn hãng giao hàng.';
   }
   const previous=await priorDelivery(channelId,senderId,now);
   if(!previous)return original;
@@ -359,15 +361,18 @@ export async function orderReply(channelId,senderId,text,templates,cases=[],comm
     const parsed=deliveryParts(command.parts);
     const {name:customer='',phone='',address='',carrier}=parsed??{};
     if((command.parts.length!==3&&!(policy?.route==='buyer'&&command.parts.length===4))||customer.length<2||customer.length>100||!phone||
-      !address||address.length<8||address.length>350)return reply('invalidDetails',{});
+      !address||address.length<(policy?2:8)||address.length>350)return reply('invalidDetails',{});
     const code=orderCode();
     let freight=null;
     try{freight=await quote(channelId,policy,items,address,carrier);}
     catch(error){
-      await run('UPDATE order_drafts SET code=$3,customer=NULL,phone=NULL,address=NULL,freight=NULL,delivery_fields=$4,expires=$5 WHERE channel_id=$1 AND sender_id=$2',channelId,senderId,code,JSON.stringify({name:customer,phone,address,carrier}),now+draftLifetime);
-      return (error.status===422?error.message:'Chưa xác minh được cước hoặc kiện hàng. Shop cần kiểm tra trước khi chốt.')+' Shop vẫn giữ giỏ và thông tin nhận hàng.';
+      const issue={errorCode:error?.errorCode??'CARRIER_ERROR',missingFields:error?.missingFields??[],
+        message:error?.status===422?error.message:'Chưa xác minh được cước với hãng vận chuyển. Shop sẽ kiểm tra trước khi chốt.'};
+      const fields={name:customer,phone,address,carrier,addressIssue:issue};
+      await run('UPDATE order_drafts SET code=$3,customer=NULL,phone=NULL,address=NULL,freight=NULL,delivery_fields=$4,expires=$5 WHERE channel_id=$1 AND sender_id=$2',channelId,senderId,code,JSON.stringify(fields),now+draftLifetime);
+      return checkoutResponse({fields,issue});
     }
-    const response=freight?((renew?'Báo giá đã cập nhật. ':'')+'Đơn gồm:\n'+lineSummary(items)+'\n'+summary(freight)+'\nNếu đúng, gửi XÁC NHẬN '+code+'.'):
+    const response=freight?checkoutResponse({items:lineSummary(items),totals:summary(freight),code,renew}):
       multi?multiRecap(items,code):recap(product,{...draft,code});
     if(!response)return null;
     await run(`UPDATE order_drafts SET delivery_fields=NULL,customer=$3,phone=$4,address=$5,unit_price=$6,expires=$7,code=$8,items=$9,freight=$10

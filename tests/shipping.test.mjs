@@ -151,3 +151,23 @@ test('checkout quotes the sole connected carrier and keeps the manual route',asy
   }
  }finally{delete globalThis.testCarrierLinks;}
 });
+
+test('GHTK accepts two-level addresses and only maps unique verified then-known districts',async t=>{
+ const {resolveGhtkDistrict}=await import('../apps/api/src/orders/ghtk.mjs');
+ const address='thôn Bắc, xã Lai Khê, thành phố Hải Phòng';
+ const location=destination(address);
+ const row={province:'Hải Phòng',ward:'Lai Khê',district:'Huyện kiểm thử'};
+ assert.equal(resolveGhtkDistrict(location,[row]).district,row.district);
+ assert.equal(resolveGhtkDistrict(location,[row,{...row,district:'Huyện khác'}]).district,'');
+ const policy={...p,origin:{address_id:'88256'}};
+ let delivery=true;
+ t.mock.method(globalThis,'fetch',async url=>{
+  assert.equal(url.searchParams.has('district'),false);
+  return Response.json({success:true,fee:{delivery,fee:22000}});
+ });
+ const carrier={carrier:'ghtk',account_ref:'shop'};
+ assert.equal((await rate(carrier,policy,location,address,p.box,100000)).cost,22000);
+ delivery=false;
+ await assert.rejects(rate(carrier,policy,location,address,p.box,100000),
+  error=>error.errorCode==='MISSING_DISTRICT'&&error.missingFields[0]==='district');
+});

@@ -1,4 +1,4 @@
-import { destination } from './freight.mjs';
+import { requireDeliveryAddress, shippingError } from './delivery-address.mjs';
 import { shopFeatures } from '../billing/plan-features.mjs';
 import { activePage } from '../shops/tenant.mjs';
 import { unseal } from '../auth/crypto.mjs';
@@ -71,17 +71,17 @@ const locationId=value=>{
 };
 
 export async function resolveGhnAddress(address, connection, forFee=false) {
-  const {province:provinceInput,ward:wardInput}=typeof address==='string'?destination(address):address;
+  const {province:provinceInput,ward:wardInput}=typeof address==='string'?requireDeliveryAddress(address):address;
   const provinces=await locations('v3/master-data/province/all?offset=0&limit=200',connection);
   const province=matchedLocation(provinces,provinceInput);
   if(!province)ghnDiagnostic('v3/master-data/province/all','province_no_unique_match');
-  ensure(province,422,'Không tìm thấy tỉnh/thành theo danh mục GHN.');
+  if(!province)throw shippingError('UNRESOLVED_ADDRESS','Không tìm thấy tỉnh/thành theo danh mục GHN.', ['province']);
   const provinceId=locationId(province._id)??locationId(province.ProvinceID);
   ensure(provinceId,502,'GHN chưa trả mã tỉnh/thành hợp lệ.');
   const wards=await locations('v3/master-data/ward/all-by-province-id?offset=0&limit=200&province_id='+provinceId,connection);
   const ward=matchedLocation(wards,wardInput);
   if(!ward)ghnDiagnostic('v3/master-data/ward/all-by-province-id','ward_no_unique_match');
-  ensure(ward,422,'Không tìm thấy phường/xã trong tỉnh/thành đã nhập theo danh mục GHN.');
+  if(!ward)throw shippingError('UNRESOLVED_ADDRESS','Không tìm thấy phường/xã trong tỉnh/thành đã nhập theo danh mục GHN.', ['ward']);
   const wardId=locationId(ward._id)??locationId(ward.WardID);
   ensure(wardId,502,'GHN chưa trả mã phường/xã hợp lệ.');
   if(forFee)return {id:wardId};
@@ -92,7 +92,7 @@ async function createShipment(order) {
   const {length,width,height,weight,payment,note,cod}=order.ghn_config;
   const codAmount=cod?orderTotal(order):0;
   ensure(codAmount<=50_000_000,422,'Tiền thu hộ vượt giới hạn 50 triệu đồng của GHN.');
-  const address=await resolveGhnAddress(destination(order.address),order);
+  const address=await resolveGhnAddress(requireDeliveryAddress(order.address),order);
   const data=await ghn('v2/shipping-order/create',order,{
     client_order_code:'SC-'+order.code,to_name:order.customer,to_phone:order.phone,to_address:order.address,...address,
     weight,length,width,height,payment_type_id:payment,required_note:note,service_type_id:2,cod_amount:codAmount,

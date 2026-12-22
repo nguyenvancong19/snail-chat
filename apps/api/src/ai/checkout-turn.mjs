@@ -1,3 +1,6 @@
+import {deliveryAddressLabel as street,mergeDeliveryAddress} from '../orders/delivery-address.mjs';
+import {carrierCodes} from '../orders/freight.mjs';
+import {checkoutResponse} from '../orders/checkout-response.mjs';
 import {outstanding} from '../orders/amendments.mjs';
 import {all,get,run} from '../db/store.mjs';
 import {canonicalPhone,deliveryParts,orderCommand,orderReply} from '../orders/order-flow.mjs';
@@ -6,10 +9,10 @@ import {salesTools,draftCartSnapshot} from './sales-tools.mjs';
 export {activeCart,cartSnapshot,cartPrompt} from './sales-tools.mjs';
 
 const fold=s=>s.toLowerCase().normalize('NFD').replace(/\p{M}/gu,'').replaceAll('đ','d');
-const labels={name:'họ tên người nhận',phone:'số điện thoại',address:'địa chỉ giao hàng',carrier:'hãng giao hàng (GHN hoặc GHTK)'};
+const labels={name:'họ tên người nhận',phone:'số điện thoại',address:'địa chỉ giao hàng',carrier:'hãng giao hàng'};
 const namePattern=/^[\p{L}][\p{L} .'-]{1,99}$/u;
 const deliveryKey='delivery_fields';
-const street=/^(?:gửi về|gui ve|giao đến|giao tới|giao về|ship về|địa chỉ(?: nhận hàng)?|dia chi|[đd]chi|[đd]\s*\/\s*c|[đd]c)(?:\s*[:,-]\s*|\s+)(.+)$/iu;
+
 
 // Unknown phrases stay with the conversation agent. Do not turn questions
 // or cancellations into a partial purchase.
@@ -24,7 +27,7 @@ export function splitDelivery(text){
    }
    if(key==='carrier')value=value?.toLowerCase();
    if(!value||key==='name'&&!namePattern.test(value)||
-      key==='carrier'&&!['ghn','ghtk'].includes(value)||
+      key==='carrier'&&!carrierCodes.includes(value)||
       key==='address'&&(value.length<8||value.length>350))invalid=true;
    else parts[key]=value;
  };
@@ -36,6 +39,15 @@ export function splitDelivery(text){
      else for(const [key,value] of Object.entries(fields))put(key,value);
      continue;
    }
+   // A line may contain a name, phone and address separated by spaces.
+   const combined=line.match(/^(.+?)\s+(?:(?:sđt|sdt|số điện thoại|đt)\s*:?\s*)?((?:\+84|0)[35789]\d{8})[,;\s]+(.+)$/iu);
+   if(combined&&(street.test(combined[3])||combined[3].split(',').length>=3)){
+     const fields=deliveryParts(combined.slice(1));
+     if(fields?.name&&fields.phone&&fields.address){
+       for(const [key,value] of Object.entries(fields))put(key,value);
+       continue;
+     }
+   }
    const phone=fold(line).match(/^(?:(?:sdt|so dien thoai|dt|so)(?: cua (?:toi|anh|em|minh))?(?: la)?\s*:?\s*)?([+\d][\d .()-]{7,})$/);
    const name=line.match(/^(?:họ tên|người nhận|tên người nhận|tên(?: tôi| mình| em| anh)?|(?:tôi|mình|anh|em) tên|ho ten|ten)(?: là)?(?:\s*:\s*|\s+)(.+)$/iu);
    const address=street.exec(line);
@@ -43,7 +55,7 @@ export function splitDelivery(text){
    else if(address)put('address',address[1]);
    else if(name)put('name',name[1]);
    else if(/^(?:so nha|so \d|ngo|ngach|duong|pho|thon|xom)\s/.test(fold(line))&&deliveryParts([line])?.address)put('address',line);
-   else if(/^(ghn|ghtk)$/i.test(line))put('carrier',line);
+   else if(carrierCodes.includes(fold(line)))put('carrier',line);
    else remaining.push(line);
  }
  return {parts,remaining,invalid};
@@ -84,6 +96,26 @@ export async function checkoutTurn(text,bundle,proposal,{current,catalog,submit,
  const {parts,remaining,invalid}=splitDelivery(text);
  let d=await current();
  let prior=d?.delivery_fields??{};
+ const addressFields=prior.addressIssue?.missingFields??[];
+ if(prior.address&&addressFields.length===1&&!/[?？]/.test(text)){
+   const field=addressFields[0];
+   const patterns={
+    district:/^(?:quận|huyện|thị xã|q\.|h\.)\s*[: -]?\s*[\p{L}0-9 .-]{2,80}$/iu,
+    ward:/^(?:phường|xã|thị trấn|đặc khu|p\.|x\.)\s*[: -]?\s*[\p{L}0-9 .-]{2,80}$/iu,
+    province:/^(?:tỉnh|thành phố|tp\.?)\s*[: -]?\s*[\p{L}0-9 .-]{2,80}$/iu
+   };
+   const candidate=parts.address??(remaining.length===1?remaining[0]:'');
+   if(patterns[field]?.test(candidate)){
+     parts.address=mergeDeliveryAddress(prior.address,{[field]:candidate});
+     if(remaining[0]===candidate)remaining.shift();
+   }else if(field==='district'&&!parts.address&&remaining.length===1&&
+      candidate.length<=80&&/^[\p{L}.-]+(?:\s+[\p{L}.-]+)+$/u.test(candidate)&&
+      !/\b(?:chot|huy|doi|mua|lay|gia|ship|shop|gui|vang|cam on|khong|chua|len don|xac nhan)\b/.test(fold(candidate))){
+     parts.address=mergeDeliveryAddress(prior.address,{district:candidate});
+     remaining.shift();
+   }
+ }
+
  const lines=selectedCart(bundle);
  const recoverable=!d&&lines&&(bundle?.draftCode||bundle?.checkoutPending);
  if(!proposal&&!d&&!lines&&!Object.keys(parts).length&&!invalid&&!remaining.some(t=>orderCommand(t)?.kind==='buy')&&!text.includes('×')&&!hasListedPurchase(text))return null;
@@ -225,7 +257,7 @@ export async function checkoutTurn(text,bundle,proposal,{current,catalog,submit,
    const summary=(d.items?.length?d.items:[d]).map(l=>l.sku+(l.size?' · '+l.size:'')+' × '+l.quantity).join(', ');
    return {action:'handoff',reasonCode:'delivery_limit',reason:'Đơn nháp '+d.code+' ('+summary+') còn thiếu '+missing.map(k=>labels[k]).join(', ')+'. Nhân viên tiếp tục hỗ trợ.'};
  }
- return 'Shop đã ghi nhận đơn. Bạn gửi thêm '+missing.map(k=>labels[k]).join(', ')+' nhé.';
+ return checkoutResponse({fields,missing});
 }
 
 function missingDraftReply(answer){

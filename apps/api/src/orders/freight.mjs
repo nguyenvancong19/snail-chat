@@ -1,4 +1,5 @@
-import {ghtkJson,ghtkPickupFields,ghtkDistrictHint} from './ghtk.mjs';
+import {requireDeliveryAddress,shippingError} from './delivery-address.mjs';
+import {ghtkJson,ghtkPickupFields,ghtkDistrictHint,ghtkRouteError,resolveGhtkDistrict} from './ghtk.mjs';
 import {ensure,string,choicesOf} from '../http/validation.mjs';
 import {all,get,run} from '../db/store.mjs';
 const amount=(x,max=1000000000,min=0)=>ensure(Number.isSafeInteger(x)&&x>=min&&x<=max,400,'Giá trị ngoài giới hạn. Kiểm tra số tiền, cân nặng và kích thước.')&&x;
@@ -11,7 +12,7 @@ export function policyOf(x){
  if(x===null)return null;
  ensure(x&&x.box&&typeof x.cod==='boolean'&&typeof x.auto==='boolean',400,'Thiếu thiết lập kiện hàng hoặc thu hộ.');
  const mode=choicesOf(x?.mode,['flat','zone','tiers','free','actual']);
- const route=choicesOf(x.route,['manual','ghn','ghtk','cheapest','buyer']);
+ const route=choicesOf(x.route,['manual',...carrierCodes,'cheapest','buyer']);
  ensure(mode!=='actual'||route!=='manual',400,'Chọn hãng để tính phí thực tế.');
  const rules=[];
  if(['zone','tiers'].includes(mode)){
@@ -51,27 +52,37 @@ export function pack(p,items){
  length:Math.max(...items.map(l=>l.parcel.length)),width:Math.max(...items.map(l=>l.parcel.width)),
  height:items.reduce((a,l)=>a+l.quantity*l.parcel.height,0)});
 }
-export function destination(address){
- const parts=address.split(',').map(v=>v.trim());
- ensure(parts.length>=3&&parts.every(v=>v.length>=2),422,'Gửi địa chỉ gồm số nhà và đường, phường/xã, tỉnh/thành, cách nhau bằng dấu phẩy.');
- const province=parts.pop(),district=(parts.length===3||/^(quận|huyện|thị xã|q\.)\s*/iu.test(parts.at(-1)))?parts.pop():'',ward=parts.pop();
- ensure(parts.length&&ward&&province,422,'Thiếu tên đường hoặc phường/xã.');
- return {address:parts.join(', '),ward,province,district};
-}
-export async function rate(c,p,d,address,box,subtotal,onDiagnostic){
- if(c.carrier==='ghn'){
- const {ghn,resolveGhnAddress}=await import('./ghn-auto.mjs');
-  const loc=await resolveGhnAddress(d,c,true);
-  const res=await ghn('v2/shipping-order/fee',c,{...box,service_type_id:2,is_new_to_address:true,to_ward_id_v2:loc.id,to_address_v2:address,insurance_value:0});
-  return {carrier:'ghn',ref:c.account_ref,cost:amount(res?.total,50000000)};
+export const destination=requireDeliveryAddress;
+const carrierAdapters={
+ ghn:{rate:rateGhn,book:bookGhn},
+ ghtk:{rate:rateGhtk,book:bookGhtk}
+};
+export const carrierCodes=Object.keys(carrierAdapters);
+export async function rate(connection,policy,address,raw,box,subtotal,onDiagnostic){
+ const adapter=carrierAdapters[connection.carrier];
+ if(!adapter)throw shippingError('CARRIER_ERROR','Hãng vận chuyển chưa được hỗ trợ.');
+ try{return await adapter.rate(connection,policy,address,raw,box,subtotal,onDiagnostic);}
+ catch(error){
+  if(error?.errorCode)throw error;
+  throw shippingError('CARRIER_ERROR',error?.status===422?error.message:
+   'Chưa xác minh được cước với hãng vận chuyển. Shop sẽ kiểm tra trước khi chốt.');
  }
- const {district,...destinationFields}=d;
+}
+async function rateGhn(c,p,d,address,box){
+ const {ghn,resolveGhnAddress}=await import('./ghn-auto.mjs');
+ const loc=await resolveGhnAddress(d,c,true);
+ const res=await ghn('v2/shipping-order/fee',c,{...box,service_type_id:2,is_new_to_address:true,to_ward_id_v2:loc.id,to_address_v2:address,insurance_value:0});
+ return {carrier:'ghn',ref:c.account_ref,cost:amount(res?.total,50000000)};
+}
+async function rateGhtk(c,p,d,_address,box,subtotal,onDiagnostic){
+ if(!p.origin?.address_id&&!p.origin?.address)throw shippingError('CARRIER_ERROR','Shop cần chọn điểm lấy hàng GHTK trước khi tính phí.');
+ const {district,addressDetail,ward,province}=resolveGhtkDistrict(d);
  const {pick_name,pick_tel,...pickup}=ghtkPickupFields(p.origin);
- const query=new URLSearchParams({...destinationFields,...(district?{district}:{}),...pickup,
+ const query=new URLSearchParams({address:addressDetail,ward,province,...(district?{district}:{}),...pickup,
   weight:String(box.weight),value:String(subtotal),transport:'road'});
- const {fee}=await ghtkJson(c,'/services/shipment/fee',{query,permission:'Tính phí',onDiagnostic});
- ensure(fee?.delivery!==false,422,!district?ghtkDistrictHint:'GHTK báo chưa hỗ trợ tuyến lấy và giao hàng này. Shop cần kiểm tra lại hai địa chỉ hoặc chọn hãng khác.');
- ensure(fee?.delivery===true&&fee.fee!=null,422,'GHTK chưa trả báo cước hợp lệ. Shop cần kiểm tra cấu hình lấy hàng và thử lại.');
+ const {fee}=await ghtkJson(c,'/services/shipment/fee',{query,permission:'Tính phí',missingDistrict:!district,onDiagnostic});
+ if(fee?.delivery===false)throw ghtkRouteError(district);
+ if(fee?.delivery!==true||fee.fee==null)throw shippingError('CARRIER_ERROR','GHTK chưa trả báo cước hợp lệ. Shop cần kiểm tra cấu hình lấy hàng và thử lại.');
  return {carrier:'ghtk',ref:c.account_ref,cost:amount(Number(fee.fee)+Number(fee.insurance_fee??0),50000000)};
 }
 export async function quote(id,p,items,address,choice='',paid=0){
@@ -80,19 +91,23 @@ export async function quote(id,p,items,address,choice='',paid=0){
  const subtotal=items.reduce((n,l)=>n+l.unit_price*l.quantity,0);
  let result={carrier:'manual',cost:null};
  if(p.route!=='manual'){
-  const connected=await all('SELECT * FROM shop_carriers WHERE channel_id=$1 AND carrier=ANY($2::text[])',id,['ghn','ghtk']);
+  const connected=await all('SELECT * FROM shop_carriers WHERE channel_id=$1 AND carrier=ANY($2::text[])',id,carrierCodes);
   let links=connected;
   if(connected.length>1&&p.route==='buyer'){
-   ensure(['ghn','ghtk'].includes(choice),422,'Gửi lại Họ tên | Số điện thoại | Địa chỉ | GHN hoặc GHTK để chọn hãng.');
+   ensure(connected.some(c=>c.carrier===choice),422,'Bạn chọn hãng giao hàng '+connected.map(c=>c.carrier.toUpperCase()).join(' hoặc ')+' nhé.');
    links=connected.filter(c=>c.carrier===choice);
   }else if(connected.length>1&&p.route!=='cheapest'){
    links=connected.filter(c=>c.carrier===p.route);
   }
   ensure(links.length,422,'Shop cần kiểm tra kết nối giao hàng.');
-  ensure(!links.every(c=>c.carrier==='ghtk')||p.origin?.address_id||p.origin?.address,422,'Shop cần chọn điểm lấy hàng GHTK trước khi tính phí.');
   const rates=await Promise.allSettled(links.map(c=>rate(c,p,d,address,box,subtotal)));
   const ok=rates.filter(r=>r.status==='fulfilled').map(r=>r.value).sort((a,b)=>a.cost-b.cost);
-  if(!ok.length)throw rates[0].reason;
+  if(!ok.length){
+   const error=rates[0].reason;
+   if(error?.errorCode)throw error;
+   throw shippingError('CARRIER_ERROR',error?.status===422?error.message:
+    'Chưa xác minh được cước với hãng vận chuyển. Shop sẽ kiểm tra trước khi chốt.');
+  }
   result=ok[0];
  }
  const bill=feeFor(p,subtotal,d.province,result.cost);
@@ -107,24 +122,29 @@ export function feeHint(p){
  return (p.mode==='free'?'Miễn phí vận chuyển':p.mode==='flat'?'Phí giao hàng đồng giá '+currency(p.fee):p.mode==='tiers'?'Phí cơ bản '+currency(p.fee)+p.rules.map(r=>', từ '+currency(r.key)+' phí '+currency(r.fee)).join(''):p.mode==='zone'?'Phí giao hàng tùy tỉnh/thành':'Phí theo báo giá của hãng')+(p.freeFrom?'. Miễn phí từ '+currency(p.freeFrom):'')+'.';
 }
 export async function book(c,o){
- const q=o.freight,p=q.policy;
+ const q=o.freight;
  ensure(c.account_ref===q.ref&&c.carrier===q.carrier,409,'Tài khoản vận chuyển đã thay đổi.');
+ const adapter=carrierAdapters[c.carrier];
+ if(!adapter)throw shippingError('CARRIER_ERROR','Hãng vận chuyển chưa được hỗ trợ.');
  const lines=o.items?.length?o.items:[{name:o.product_name,quantity:o.quantity,unit_price:o.unit_price}];
- const id='SC-'+o.code;
- if(c.carrier==='ghn'){
+ return adapter.book(c,o,destination(o.address),lines,'SC-'+o.code);
+}
+async function bookGhn(c,o,d,lines,id){
+ const q=o.freight;
  const {ghn,resolveGhnAddress}=await import('./ghn-auto.mjs');
-  const d=destination(o.address);
-  const address=await resolveGhnAddress(d,c);
-  const r=await ghn('v2/shipping-order/create',c,{client_order_code:id,to_name:o.customer,to_phone:o.phone,to_address:o.address,...address,...q.box,payment_type_id:1,required_note:p.note,service_type_id:2,cod_amount:q.cod,
-   content:lines.map(l=>l.quantity+' × '+l.name+(l.size?' size '+l.size:'')).join(', ').slice(0,255)});
-  ensure(r?.order_code,502,'Thiếu mã vận đơn.');
-  return {code:r.order_code,fee:r.total_fee??null,status:'ready_to_pick',label:'Chờ lấy hàng',syncedAt:Date.now(),cod:q.cod};
- }
- const delivery=destination(o.address);
- const r=await ghtkJson(c,'/services/shipment/order',{method:'POST',permission:'Tạo đơn hàng',missingDistrict:!delivery.district,body:{products:lines.map(l=>({name:l.name+(l.size?' size '+l.size:''),price:l.unit_price,quantity:l.quantity,
+ const address=await resolveGhnAddress(d,c);
+ const r=await ghn('v2/shipping-order/create',c,{client_order_code:id,to_name:o.customer,to_phone:o.phone,to_address:o.address,...address,...q.box,payment_type_id:1,required_note:q.policy.note,service_type_id:2,cod_amount:q.cod,
+  content:lines.map(l=>l.quantity+' × '+l.name+(l.size?' size '+l.size:'')).join(', ').slice(0,255)});
+ ensure(r?.order_code,502,'Thiếu mã vận đơn.');
+ return {code:r.order_code,fee:r.total_fee??null,status:'ready_to_pick',label:'Chờ lấy hàng',syncedAt:Date.now(),cod:q.cod};
+}
+async function bookGhtk(c,o,d,lines,id){
+ const q=o.freight;
+ const {addressDetail,ward,district,province}=resolveGhtkDistrict(d);
+ const r=await ghtkJson(c,'/services/shipment/order',{method:'POST',permission:'Tạo đơn hàng',missingDistrict:!district,body:{products:lines.map(l=>({name:l.name+(l.size?' size '+l.size:''),price:l.unit_price,quantity:l.quantity,
   weight:(l.parcel?.weight??q.box.weight/lines.reduce((n,v)=>n+v.quantity,0))/1000})),
-  order:{id,...ghtkPickupFields(p.origin),name:o.customer,tel:o.phone,...delivery,hamlet:'Khác',is_freeship:1,pick_money:q.cod,value:q.subtotal,transport:'road',weight_option:'kilogram',total_weight:q.box.weight/1000}}});
- ensure(r.fee?.delivery!==false,422,delivery.district?'GHTK báo chưa hỗ trợ tuyến lấy và giao hàng này.':ghtkDistrictHint);
+  order:{id,...ghtkPickupFields(q.policy.origin),name:o.customer,tel:o.phone,address:addressDetail,ward,district,province,hamlet:'Khác',is_freeship:1,pick_money:q.cod,value:q.subtotal,transport:'road',weight_option:'kilogram',total_weight:q.box.weight/1000}}});
+ if(r.fee?.delivery===false)throw ghtkRouteError(district);
  ensure(r.order?.label,502,'Thiếu mã vận đơn.');
  return {code:r.order.label,fee:r.order.fee==null?null:Number(r.order.fee)+Number(r.order.insurance_fee??0),status:'created',label:'Đã tạo vận đơn',syncedAt:Date.now(),cod:q.cod};
 }
