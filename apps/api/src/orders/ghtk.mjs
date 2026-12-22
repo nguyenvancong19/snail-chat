@@ -4,11 +4,36 @@ import {AppError,choicesOf,ensure,string} from '../http/validation.mjs';
 
 const origin='https://services.giaohangtietkiem.vn';
 
+const bookingPath='/services/shipment/order';
+function bookingError(response,data,missingDistrict){
+ const message=typeof data?.message==='string'?data.message.normalize('NFC').toLowerCase():'';
+ const code=Number(data?.code??data?.status_code);
+ const trace=value=>typeof value==='string'&&/^[a-z0-9_.:-]{1,80}$/i.test(value)?value:null;
+ const errorCode=trace(data?.error_code??data?.error?.code);
+ const diagnostic={httpStatus:response.status,errorCode,logId:trace(data?.log_id)};
+ if(errorCode==='ORDER_ID_EXIST')return Object.assign(
+  shippingError('ORDER_ID_EXIST','GHTK đã có đơn theo mã đối tác. Dùng Đồng bộ vận đơn để tra mã SC-….'),{diagnostic});
+ if([401,403].includes(response.status)||[401,403].includes(code))return Object.assign(
+  shippingError('BOOKING_ACCESS','GHTK từ chối xác thực hoặc quyền Tạo đơn hàng. Kiểm tra token và quyền đã cấp.'),{diagnostic});
+ if(!data||response.status>=500)return Object.assign(
+  shippingError('BOOKING_UNCONFIRMED','Chưa xác minh được kết quả tạo vận đơn GHTK. Tra mã SC-… trước khi thao tác lại.',[],502),{diagnostic});
+ if(missingDistrict&&(data?.fee?.delivery===false||
+    /\b(?:district|receiver_district|to_district)\b|quận\s*[/,]\s*huyện|quận hoặc huyện/iu.test(message))&&
+    !/pick_|lấy hàng/u.test(message))return Object.assign(ghtkRouteError(false),{diagnostic});
+ const hint=/cccd|cmnd|định danh|liên kết ngân hàng/u.test(message)
+  ?'GHTK yêu cầu kiểm tra xác minh tài khoản hoặc liên kết ngân hàng trước khi tạo vận đơn.'
+  :/pick_|lấy hàng/u.test(message)?'GHTK báo lỗi thông tin lấy hàng. Kiểm tra kho và người liên hệ trong GHTK.'
+  :/địa chỉ|phường|quận|tỉnh|district|ward|province/u.test(message)
+   ?'GHTK báo lỗi địa chỉ khi tạo vận đơn. Kiểm tra địa chỉ người nhận và kho lấy hàng.'
+   :'GHTK từ chối đăng vận đơn. Đối chiếu mã SC-… và mã lỗi trước khi thao tác lại.';
+ return Object.assign(shippingError('BOOKING_REJECTED',hint),{diagnostic});
+}
+
 async function request(connection,path,{onDiagnostic,method='GET',query,body,permission}){
  ensure(connection.carrier==='ghtk',400,'Tác vụ này chỉ áp dụng cho GHTK.');
  let token;
  try { token=unseal(connection.sealed_token); }
- catch { throw new AppError(409,'Không mở được token GHTK. Hãy nhập lại token.'); }
+ catch { throw shippingError('BOOKING_ACCESS','Không mở được token GHTK. Hãy nhập lại token.',[],409); }
  const headers={Token:token,'Content-Type':'application/json'};
  if(connection.account_ref)headers['X-Client-Source']=connection.account_ref;
  const url=new URL(path,origin);
@@ -18,6 +43,7 @@ async function request(connection,path,{onDiagnostic,method='GET',query,body,per
   response=await fetch(url,{headers,redirect:'error',signal:AbortSignal.timeout(8000),method,
    ...(body===undefined?{}:{body:JSON.stringify(body)})});
  }catch{
+  if(path===bookingPath)throw shippingError('BOOKING_UNCONFIRMED','Chưa xác minh được kết quả tạo vận đơn GHTK. Tra mã SC-… trước khi thao tác lại.',[],502);
   throw new AppError(502,method==='POST'?'Chưa xác minh được kết quả trên GHTK. Hãy đối chiếu vận đơn trước khi thử lại.':'Chưa kết nối được GHTK.');
  }
  if(path==='/services/shipment/fee'){
@@ -30,6 +56,7 @@ async function request(connection,path,{onDiagnostic,method='GET',query,body,per
    onDiagnostic(detail);
   }};
  }
+ if(path===bookingPath)return response;
  if(response.status===401)throw new AppError(422,'GHTK từ chối token. Kiểm tra token còn hiệu lực và đã được duyệt.');
  if(response.status===403)throw new AppError(403,'GHTK từ chối quyền «'+permission+'». Kiểm tra quyền của token và cấu hình truy cập.');
  if(response.status===404)throw new AppError(404,'GHTK không tìm thấy tài nguyên yêu cầu.');
@@ -42,14 +69,11 @@ export async function ghtkJson(connection,path,options){
  const data=await response.json().catch(()=>null);
  const code=Number(data?.code??data?.status_code);
  const feeRequest=path==='/services/shipment/fee';
+ if(path===bookingPath&&(!response.ok||data?.success!==true))throw bookingError(response,data,options.missingDistrict);
 
  if(!feeRequest&&code===401)throw new AppError(422,'GHTK từ chối token. Kiểm tra token còn hiệu lực và đã được duyệt.');
  if(!feeRequest&&code===403)throw new AppError(403,'GHTK từ chối quyền «'+options.permission+'». Kiểm tra quyền của token và cấu hình truy cập.');
  if(!response.ok||data?.success!==true){
-  if(options.missingDistrict&&path==='/services/shipment/order'&&response.ok&&
-     (data?.fee?.delivery===false||/\b(?:district|receiver_district|to_district)\b|quận\s*[/,]\s*huyện|quận hoặc huyện/iu.test(data?.message??'')))
-   throw ghtkRouteError(false);
-
   if(feeRequest){
    const message=typeof data?.message==='string'?data.message.normalize('NFC').toLowerCase():'';
    // Carrier error text can include credentials or delivery details. Log only fixed categories.

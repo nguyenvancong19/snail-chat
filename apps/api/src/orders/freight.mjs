@@ -1,5 +1,5 @@
 import {requireDeliveryAddress,shippingError} from './delivery-address.mjs';
-import {ghtkJson,ghtkPickupFields,ghtkDistrictHint,ghtkRouteError,resolveGhtkDistrict} from './ghtk.mjs';
+import {ghtkJson,ghtkPickupFields,ghtkRouteError,resolveGhtkDistrict} from './ghtk.mjs';
 import {ensure,string,choicesOf} from '../http/validation.mjs';
 import {all,get,run} from '../db/store.mjs';
 const amount=(x,max=1000000000,min=0)=>ensure(Number.isSafeInteger(x)&&x>=min&&x<=max,400,'Giá trị ngoài giới hạn. Kiểm tra số tiền, cân nặng và kích thước.')&&x;
@@ -141,11 +141,12 @@ async function bookGhn(c,o,d,lines,id){
 async function bookGhtk(c,o,d,lines,id){
  const q=o.freight;
  const {addressDetail,ward,district,province}=resolveGhtkDistrict(d);
+ const hamlet=addressDetail.split(',').map(part=>part.trim()).find(part=>/^(?:thôn|ấp|xóm|tổ|bản)\s+/iu.test(part))??'Khác';
  const r=await ghtkJson(c,'/services/shipment/order',{method:'POST',permission:'Tạo đơn hàng',missingDistrict:!district,body:{products:lines.map(l=>({name:l.name+(l.size?' size '+l.size:''),price:l.unit_price,quantity:l.quantity,
   weight:(l.parcel?.weight??q.box.weight/lines.reduce((n,v)=>n+v.quantity,0))/1000})),
-  order:{id,...ghtkPickupFields(q.policy.origin),name:o.customer,tel:o.phone,address:addressDetail,ward,district,province,hamlet:'Khác',is_freeship:1,pick_money:q.cod,value:q.subtotal,transport:'road',weight_option:'kilogram',total_weight:q.box.weight/1000}}});
+  order:{id,...ghtkPickupFields(q.policy.origin),name:o.customer,tel:o.phone,address:addressDetail,ward,district,province,hamlet,is_freeship:1,pick_money:q.cod,value:q.subtotal,transport:'road',weight_option:'kilogram',total_weight:q.box.weight/1000}}});
  if(r.fee?.delivery===false)throw ghtkRouteError(district);
- ensure(r.order?.label,502,'Thiếu mã vận đơn.');
+ if(typeof r.order?.label!=='string'||!r.order.label.trim())throw shippingError('BOOKING_UNCONFIRMED','GHTK chưa trả mã vận đơn. Tra mã SC-… để đối chiếu.',[],502);
  return {code:r.order.label,fee:r.order.fee==null?null:Number(r.order.fee)+Number(r.order.insurance_fee??0),status:'created',label:'Đã tạo vận đơn',syncedAt:Date.now(),cod:q.cod};
 }
 // Commit the claim before contacting a carrier. Ambiguous requests require reconciliation.
@@ -167,11 +168,19 @@ export async function dispatch(){
     ghn_shop=CASE WHEN $4='ghn' THEN $6 END,ghn_next=CASE WHEN $4='ghn' THEN $7::bigint END,updated=GREATEST(updated+1,$7)
     WHERE channel_id=$1 AND code=$2 AND freight_state='sending'`,o.channel_id,o.code,shipment.code,c.carrier,JSON.stringify(shipment),c.account_ref,Date.now());
  }catch(error){
-  const hint=o.freight?.carrier==='ghtk'&&error?.message===ghtkDistrictHint?ghtkDistrictHint:null;
+  const ghtk=o.freight?.carrier==='ghtk';
+  const reason=error?.errorCode??'BOOKING_FAILED';
+  const diagnostic=error?.diagnostic;
+  const hint=ghtk&&['BOOKING_ACCESS','BOOKING_UNCONFIRMED','BOOKING_REJECTED','ORDER_ID_EXIST','MISSING_DISTRICT','UNRESOLVED_ADDRESS'].includes(reason)
+   ?error.message:ghtk?'Chưa xác minh được kết quả tạo vận đơn. Kiểm tra kết nối hãng và tra mã SC-… trước khi gửi lại.':null;
+  const detail=ghtk?{bookingHint:hint,bookingError:{
+   reason,httpStatus:diagnostic?.httpStatus??null,errorCode:diagnostic?.errorCode??null,logId:diagnostic?.logId??null
+  }}:null;
+  console.warn(JSON.stringify({event:'snailchat.freight.booking_failed',orderCode:o.code,
+   carrier:o.freight?.carrier,reason,status:error?.status??null,...detail?.bookingError}));
   await run(`UPDATE shop_orders SET freight_state='check',updated=GREATEST(updated+1,$3),
-    shipment=CASE WHEN $4::text IS NULL THEN shipment ELSE
-      COALESCE(shipment,'{}'::jsonb)||jsonb_build_object('bookingHint',$4::text) END
-    WHERE channel_id=$1 AND code=$2 AND freight_state='sending'`,o.channel_id,o.code,Date.now(),hint);
+    shipment=CASE WHEN $4::jsonb IS NULL THEN shipment ELSE COALESCE(shipment,'{}'::jsonb)||$4::jsonb END
+    WHERE channel_id=$1 AND code=$2 AND freight_state='sending'`,o.channel_id,o.code,Date.now(),detail?JSON.stringify(detail):null);
  }
 }
 

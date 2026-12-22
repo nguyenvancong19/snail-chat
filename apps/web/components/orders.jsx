@@ -284,7 +284,11 @@ function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, a
                 {order.tracking&&<small className="dim">{order.code}</small>}
                 <span className="order-state" data-status={order.status}>{(shipment?.label&&copy(shipment.label))||t(order.status)}</span>
                 {order.freight_state&&<small className="dim">{({ready:'Chờ shop gửi',queued:'Đã xếp hàng',sending:'Đang gửi',check:'Cần đối chiếu mã SC-'+order.code,sent:'Đã gửi'})[order.freight_state]} · {order.freight?.carrier?.toUpperCase()}</small>}
-                {owner&&order.freight_state==='check'&&shipment?.bookingHint&&<small className="order-row-warning">{shipment.bookingHint}</small>}
+                {owner&&order.freight_state==='check'&&shipment?.bookingHint&&<small className="order-row-warning">{shipment.bookingHint}{shipment.bookingError&&[
+                  shipment.bookingError.httpStatus&&'HTTP '+shipment.bookingError.httpStatus,
+                  shipment.bookingError.errorCode,
+                  shipment.bookingError.logId&&'Log ID '+shipment.bookingError.logId
+                ].filter(Boolean).map(value=> <span key={value}> · {value}</span>)}</small>}
                 {order.ghn_error&&<small className="order-row-warning">{copy("Cần kiểm tra GHN")}</small>}
                 {!order.ghn_error&&order.ghn_shop&&!order.tracking&&order.ghn_next&&<small className="dim">{copy("Chờ tạo vận đơn GHN")}</small>}
                 {shipment?.partial&&<small className="dim">{copy("Giao một phần")}</small>}
@@ -381,7 +385,7 @@ function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, a
       <Field label={copy("Hãng vận chuyển")}><select name="carrier" defaultValue={carriers.find((item)=>item.carrier===(shipmentOrder.carrier||shipmentOrder.freight?.carrier))?.carrier??carriers[0]?.carrier} required>
         {carriers.map(({carrier})=><option key={carrier} value={carrier}>{carrierLabels[carrier]}</option>)}
       </select></Field>
-      <Field label={copy("Mã vận đơn")}><input name="tracking" maxLength={100} defaultValue={shipmentOrder.tracking} required/></Field>
+      <Field label={copy("Mã vận đơn")}><input name="tracking" maxLength={100} defaultValue={shipmentOrder.tracking||(shipmentOrder.freight_state==='check'&&shipmentOrder.freight?.carrier==='ghtk'?'SC-'+shipmentOrder.code:'')} required/></Field>
       {shipmentOrder.shipment&&<ShipmentInfo shipment={shipmentOrder.shipment} carrier={shipmentOrder.carrier} canSync/>}
     </Dialog>}
     {edit&&<Dialog title={copy("Đơn ")+edit.code} close={()=>setEdit(null)} label={copy("Lưu cập nhật")} submit={async(form)=>{
