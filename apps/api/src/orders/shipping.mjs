@@ -1,3 +1,4 @@
+import {readGhtkOrder} from './ghtk.mjs';
 import { unseal } from '../auth/crypto.mjs';
 import { AppError, ensure } from '../http/validation.mjs';
 
@@ -33,23 +34,23 @@ async function currentGhnFee(headers, code){
 
 export async function readShipment(connection,waybill,{withFee=true}={}){
   const ghn=connection.carrier==='ghn';
-  const url=ghn
-    ?new URL('https://online-gateway.ghn.vn/shiip/public-api/v2/shipping-order/detail')
-    :new URL('https://services.giaohangtietkiem.vn/services/shipment/v2/'+encodeURIComponent(waybill));
-  if(ghn)url.searchParams.set('order_code',waybill);
-  let token;
-  try {token=unseal(connection.sealed_token);}
-  catch {throw new AppError(502,'Không mở được token đã lưu. Hãy nhập lại token của hãng.');}
-  const headers={Token:token};
-  if(ghn)headers.ShopId=connection.account_ref;
-  else if(connection.account_ref)headers['X-Client-Source']=connection.account_ref;
-  let response;
-  try {response=await fetch(url,{headers,redirect:'error',signal:AbortSignal.timeout(10_000)});}
-  catch {throw new AppError(502,'Không kết nối được hãng vận chuyển. Thử lại sau.');}
-  if([401,403].includes(response.status))throw new AppError(502,'Hãng từ chối xác thực. Kiểm tra token và thông tin tài khoản.');
-  if(response.status===404)throw new AppError(404,'Hãng không tìm thấy mã vận đơn.');
-  ensure(response.ok,502,'Hãng chưa trả được thông tin vận đơn. Thử lại sau.');
-  const payload=await response.json().catch(()=>null);
+  let payload,headers;
+  if(!ghn)payload=await readGhtkOrder(connection,waybill);
+  else {
+    const url=new URL('https://online-gateway.ghn.vn/shiip/public-api/v2/shipping-order/detail');
+    url.searchParams.set('order_code',waybill);
+    let token;
+    try {token=unseal(connection.sealed_token);}
+    catch {throw new AppError(502,'Không mở được token đã lưu. Hãy nhập lại token của hãng.');}
+    headers={Token:token,ShopId:connection.account_ref};
+    let response;
+    try {response=await fetch(url,{headers,redirect:'error',signal:AbortSignal.timeout(10_000)});}
+    catch {throw new AppError(502,'Không kết nối được hãng vận chuyển. Thử lại sau.');}
+    if([401,403].includes(response.status))throw new AppError(502,'Hãng từ chối xác thực. Kiểm tra token và thông tin tài khoản.');
+    if(response.status===404)throw new AppError(404,'Hãng không tìm thấy mã vận đơn.');
+    ensure(response.ok,502,'Hãng chưa trả được thông tin vận đơn. Thử lại sau.');
+    payload=await response.json().catch(()=>null);
+  }
   const order=ghn?payload?.data:payload?.order;
   if(ghn&&[401,403].includes(Number(payload?.code)))throw new AppError(502,'GHN từ chối xác thực. Kiểm tra token và Shop ID.');
   ensure(ghn?Number(payload?.code)===200&&order:payload?.success===true&&order,

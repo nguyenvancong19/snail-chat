@@ -37,6 +37,7 @@ function GhtkFeeCheck({channel,weight}){
    </div>
    <Button type="button" disabled={busy||!address.trim()||!Number.isInteger(grams)||grams<1||grams>19999||!Number.isInteger(value)||value<0||value>1000000000} onClick={check}>{busy?'Đang kiểm tra…':'Gọi thử API tính phí'}</Button>
    {result&&<p role="status">{result.ok?'GHTK trả cước '+money(result.cost):result.message}</p>}
+   {result?.providerMessage&&<p>GHTK trả về: {result.providerMessage}</p>}
    {diagnostic&&<small>{['HTTP '+diagnostic.httpStatus,diagnostic.reason,diagnostic.errorCode??diagnostic.carrierCode,diagnostic.logId&&'Log ID '+diagnostic.logId].filter(Boolean).join(' · ')}</small>}
   </div>
  </details>;

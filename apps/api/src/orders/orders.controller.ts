@@ -129,13 +129,14 @@ export class OrdersController {
     ensure(Number.isSafeInteger(weight)&&weight>=1&&weight<=19999&&
       Number.isSafeInteger(subtotal)&&subtotal>=0&&subtotal<=1000000000,400,'Kiểm tra khối lượng và giá trị hàng.');
     const location=destination(address);
+    let providerMessage='';
     try {
-      const result=await rate(connection,policy,location,address,{...policy.box,weight},subtotal);
+      const result=await rate(connection,policy,location,address,{...policy.box,weight},subtotal,(message:string)=>{providerMessage=message;});
       return json(res,200,{ok:true,cost:result.cost});
     } catch(error) {
       if(!(error instanceof AppError))throw error;
       const diagnostic='diagnostic' in error?error.diagnostic:null;
-      return json(res,200,{ok:false,message:error.message,diagnostic});
+      return json(res,200,{ok:false,message:error.message,diagnostic,providerMessage});
     }
   }
 

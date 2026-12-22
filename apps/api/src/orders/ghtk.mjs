@@ -3,7 +3,7 @@ import {AppError,choicesOf,ensure,string} from '../http/validation.mjs';
 
 const origin='https://services.giaohangtietkiem.vn';
 
-async function request(connection,path,{method='GET',query,body,permission}){
+async function request(connection,path,{onDiagnostic,method='GET',query,body,permission}){
  ensure(connection.carrier==='ghtk',400,'Tác vụ này chỉ áp dụng cho GHTK.');
  let token;
  try { token=unseal(connection.sealed_token); }
@@ -19,7 +19,16 @@ async function request(connection,path,{method='GET',query,body,permission}){
  }catch{
   throw new AppError(502,method==='POST'?'Chưa xác minh được kết quả trên GHTK. Hãy đối chiếu vận đơn trước khi thử lại.':'Chưa kết nối được GHTK.');
  }
- if(path==='/services/shipment/fee')return response;
+ if(path==='/services/shipment/fee'){
+  if(!onDiagnostic)return response;
+  // Only the authenticated shop-owner test supplies this callback.
+  return {ok:response.ok,status:response.status,json:()=>response.json(),report(data){
+   const redact=value=>token?value.split(token).join('[đã ẩn]'):value;
+   const detail=typeof data?.message==='string'?redact(data.message)
+    .replace(/[\p{Cc}\p{Cf}]/gu,' ').replace(/https?:\/\/\S+/gi,'[đã ẩn URL]').trim().slice(0,400):'';
+   onDiagnostic(detail);
+  }};
+ }
  if(response.status===401)throw new AppError(422,'GHTK từ chối token. Kiểm tra token còn hiệu lực và đã được duyệt.');
  if(response.status===403)throw new AppError(403,'GHTK từ chối quyền «'+permission+'». Kiểm tra quyền của token và cấu hình truy cập.');
  if(response.status===404)throw new AppError(404,'GHTK không tìm thấy tài nguyên yêu cầu.');
@@ -46,6 +55,7 @@ export async function ghtkJson(connection,path,options){
    const carrierCode=Number.isInteger(code)&&code>=100&&code<=599?code:null;
    const trace=value=>typeof value==='string'&&/^[a-z0-9_.:-]{1,80}$/i.test(value)?value:null;
    const diagnostic={httpStatus:response.status,carrierCode,reason,errorCode:trace(data?.error_code),logId:trace(data?.log_id)};
+   response.report?.(data);
    console.warn(JSON.stringify({event:'snailchat.ghtk.fee_rejected',...diagnostic}));
    const hints={
     verification:'GHTK yêu cầu kiểm tra xác minh tài khoản trước khi tính phí.',

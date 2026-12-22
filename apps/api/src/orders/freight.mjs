@@ -70,7 +70,7 @@ function ghtkDestination(address){
  }
  return parsed;
 }
-export async function rate(c,p,d,address,box,subtotal){
+export async function rate(c,p,d,address,box,subtotal,onDiagnostic){
  if(c.carrier==='ghn'){
  const {ghn,resolveGhnAddress}=await import('./ghn-auto.mjs');
   const loc=await resolveGhnAddress([d.address,d.ward,d.province].join(", "),c,true);
@@ -86,7 +86,7 @@ export async function rate(c,p,d,address,box,subtotal){
  };
  const query=new URLSearchParams({...destinationFields,...(district?{district}:{}),...pickup,
   weight:String(box.weight),value:String(subtotal),transport:'road'});
- const {fee}=await ghtkJson(c,'/services/shipment/fee',{query,permission:'Tính phí'});
+ const {fee}=await ghtkJson(c,'/services/shipment/fee',{query,permission:'Tính phí',onDiagnostic});
  ensure(fee?.delivery!==false,422,'GHTK báo chưa hỗ trợ tuyến lấy và giao hàng này. Shop cần kiểm tra lại hai địa chỉ hoặc chọn hãng khác.');
  ensure(fee?.delivery===true&&fee.fee!=null,422,'GHTK chưa trả báo cước hợp lệ. Shop cần kiểm tra cấu hình lấy hàng và thử lại.');
  return {carrier:'ghtk',ref:c.account_ref,cost:amount(Number(fee.fee)+Number(fee.insurance_fee??0),50000000)};
