@@ -15,6 +15,33 @@ function policyVersion(value){
   ?Object.fromEntries(Object.keys(item).sort().map(key=>[key,item[key]])):item);
 }
 
+function GhtkFeeCheck({channel,weight}){
+ const [address,setAddress]=useState(''),[grams,setGrams]=useState(weight),[value,setValue]=useState(0);
+ const [result,setResult]=useState(null),[busy,setBusy]=useState(false);
+ async function check(){
+  setBusy(true);setResult(null);
+  try{
+   setResult(await api('orders/ghtk/test-fee','POST',{channel,address,weight:grams,subtotal:value}));
+  }catch(error){setResult({ok:false,message:error.message});}
+  finally{setBusy(false);}
+ }
+ const diagnostic=result?.diagnostic;
+ return <details className="sc-freight">
+  <summary>Kiểm tra báo cước GHTK</summary>
+  <div className="sf-stack">
+   <small>Dùng kho GHTK đã lưu cho Page. Chỉ kiểm tra cước, không tạo vận đơn.</small>
+   <label className="field">Địa chỉ giao thử<input maxLength={350} value={address} onChange={e=>setAddress(e.target.value)} placeholder="Số nhà và đường, phường/xã, tỉnh/thành"/></label>
+   <div className="sf-grid">
+    <label className="field">Khối lượng thử (g)<input type="number" min={1} max={19999} value={grams} onChange={e=>setGrams(e.target.valueAsNumber||'')}/></label>
+    <label className="field">Giá trị hàng thử (đ)<input type="number" min={0} max={1000000000} value={value} onChange={e=>setValue(e.target.value===''?'':e.target.valueAsNumber)}/></label>
+   </div>
+   <Button type="button" disabled={busy||!address.trim()||!Number.isInteger(grams)||grams<1||grams>19999||!Number.isInteger(value)||value<0||value>1000000000} onClick={check}>{busy?'Đang kiểm tra…':'Gọi thử API tính phí'}</Button>
+   {result&&<p role="status">{result.ok?'GHTK trả cước '+money(result.cost):result.message}</p>}
+   {diagnostic&&<small>{['HTTP '+diagnostic.httpStatus,diagnostic.reason,diagnostic.errorCode??diagnostic.carrierCode,diagnostic.logId&&'Log ID '+diagnostic.logId].filter(Boolean).join(' · ')}</small>}
+  </div>
+ </details>;
+}
+
 export function FreightPanel({channel,saved,stats,onSave,draftScope,ghtkConnected,carrierRevision}){
  const [enabled,toggle]=useState(!!saved),[p,set]=useState(saved||initial),[busy,load]=useState(false),[error,fail]=useState(''),[notice,report]=useState(''),[demo,preview]=useState(737000),[place,choose]=useState('');
  const [dirty,setDirty]=useState(false);
@@ -68,7 +95,7 @@ export function FreightPanel({channel,saved,stats,onSave,draftScope,ghtkConnecte
    onSave(res.policy);set(res.policy||initial);toggle(!!res.policy);setDirty(false);report('Đã lưu. Đơn đã chốt giữ nguyên phí.');
   }catch(err){fail(err.message)}finally{load(false)}
  }
- return <form className="sc-freight" onSubmit={submit}>
+ return <><form className="sc-freight" onSubmit={submit}>
   <fieldset disabled={busy}>
    <div className="sf-setting"><label className="check"><input type="checkbox" checked={enabled} onChange={e=>{toggle(e.target.checked);keepDraft(p,e.target.checked);report('');fail('')}}/> <strong>Shop quy định phí giao hàng</strong></label>
    <p className="dim">{enabled?'Shop trả cước cho hãng. Khách chỉ trả phí đã báo khi chốt đơn.':'Đang dùng thiết lập vận chuyển cũ của Page. Bật để tách phí khách trả và cước hãng.'}</p></div>
@@ -131,6 +158,8 @@ export function FreightPanel({channel,saved,stats,onSave,draftScope,ghtkConnecte
    <small>Toàn bộ đơn áp dụng chính sách có cước đầy đủ, trừ đơn hủy. Đây là số dự kiến, chưa xác nhận tiền đã về.</small>
   </details>}
  </form>
+  {ghtkConnected&&saved?.origin?.address_id&&<GhtkFeeCheck key={saved.origin.address_id} channel={channel} weight={saved.box.weight}/>}
+ </>
 }
 export function FreightInfo({order,owner}){
  const q=order.freight;if(!q)return null;

@@ -1,7 +1,7 @@
 import {ghtkLookup,ghtkWarehouses,cancelGhtk,printGhtk} from './ghtk.mjs';
 import {listChanges,decide,propose,defaults,outstanding,withStableOrder} from './amendments.mjs';
 import {checkLine,sizeKey} from '../catalog/inventory.mjs';
-import {policyOf,quote} from './freight.mjs';
+import {policyOf,quote,rate,destination} from './freight.mjs';
 import { displayWorkActor, recordWorkEvent, workActor } from '../shops/work-activity.mjs';
 import { pageNumber, pageSize, readPage } from '../db/pagination.mjs';
 import { ownerOnly } from '../shops/tenant.mjs';
@@ -14,7 +14,7 @@ import { Controller, Get, Post, Query, Req, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { access as accessChannel, all, get, run, throttle, transaction } from '../db/store.mjs';
 import type { AppRequest } from '../http/session.guard.js';
-import { choicesOf, ensure, string } from '../http/validation.mjs';
+import { AppError, choicesOf, ensure, string } from '../http/validation.mjs';
 import { json, jsonBody } from '../http/wire.mjs';
 
 async function readOrders(actor: AppRequest['actor'], id: string, permission: string) {
@@ -115,6 +115,28 @@ export class OrdersController {
       return json(res,200,{items:items.map(({address_id,address,name})=>({address_id,address,name}))});
     }
     return json(res,200,await ghtkLookup(connection,operation,body));
+  }
+
+  @Post('ghtk/test-fee')
+  async testGhtkFee(@Req() req:AppRequest,@Res() res:Response) {
+    const body=await jsonBody(req);
+    const {channel,connection}=await this.ghtkConnection(req.actor,string(body.channel,50,{required:true}));
+    await throttle('ghtk-test-fee:'+channel.id,10,60_000);
+    const policy=channel.shipping_policy;
+    ensure(policy?.origin?.address_id,422,'Lưu chính sách phí với điểm lấy hàng GHTK trước khi kiểm tra.');
+    const address=string(body.address,350,{required:true});
+    const {weight,subtotal}=body;
+    ensure(Number.isSafeInteger(weight)&&weight>=1&&weight<=19999&&
+      Number.isSafeInteger(subtotal)&&subtotal>=0&&subtotal<=1000000000,400,'Kiểm tra khối lượng và giá trị hàng.');
+    const location=destination(address);
+    try {
+      const result=await rate(connection,policy,location,address,{...policy.box,weight},subtotal);
+      return json(res,200,{ok:true,cost:result.cost});
+    } catch(error) {
+      if(!(error instanceof AppError))throw error;
+      const diagnostic='diagnostic' in error?error.diagnostic:null;
+      return json(res,200,{ok:false,message:error.message,diagnostic});
+    }
   }
 
   @Post('ghtk/print')

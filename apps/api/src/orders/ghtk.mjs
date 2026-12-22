@@ -19,6 +19,7 @@ async function request(connection,path,{method='GET',query,body,permission}){
  }catch{
   throw new AppError(502,method==='POST'?'Chưa xác minh được kết quả trên GHTK. Hãy đối chiếu vận đơn trước khi thử lại.':'Chưa kết nối được GHTK.');
  }
+ if(path==='/services/shipment/fee')return response;
  if(response.status===401)throw new AppError(422,'GHTK từ chối token. Kiểm tra token còn hiệu lực và đã được duyệt.');
  if(response.status===403)throw new AppError(403,'GHTK từ chối quyền «'+permission+'». Kiểm tra quyền của token và cấu hình truy cập.');
  if(response.status===404)throw new AppError(404,'GHTK không tìm thấy tài nguyên yêu cầu.');
@@ -30,9 +31,32 @@ export async function ghtkJson(connection,path,options){
  const response=await request(connection,path,options);
  const data=await response.json().catch(()=>null);
  const code=Number(data?.code??data?.status_code);
- if(code===401)throw new AppError(422,'GHTK từ chối token. Kiểm tra token còn hiệu lực và đã được duyệt.');
- if(code===403)throw new AppError(403,'GHTK từ chối quyền «'+options.permission+'». Kiểm tra quyền của token và cấu hình truy cập.');
- ensure(response.ok&&data?.success===true,422,'GHTK chưa chấp nhận thao tác «'+options.permission+'». Kiểm tra dữ liệu và quyền của token.');
+ const feeRequest=path==='/services/shipment/fee';
+
+ if(!feeRequest&&code===401)throw new AppError(422,'GHTK từ chối token. Kiểm tra token còn hiệu lực và đã được duyệt.');
+ if(!feeRequest&&code===403)throw new AppError(403,'GHTK từ chối quyền «'+options.permission+'». Kiểm tra quyền của token và cấu hình truy cập.');
+ if(!response.ok||data?.success!==true){
+  if(feeRequest){
+   const message=typeof data?.message==='string'?data.message.normalize('NFC').toLowerCase():'';
+   // Carrier error text can include credentials or delivery details. Log only fixed categories.
+   const reason=[401,403].includes(response.status)||[401,403].includes(code)?'access':
+    /cccd|cmnd|căn cước|định danh|liên kết ngân hàng|\bkyc\b/u.test(message)?'verification':
+    /token (?:không hợp lệ|hết hạn)|invalid token|expired token|quyền truy cập|không có quyền|x-client-source/u.test(message)?'access':
+    /địa chỉ|phường|quận|tỉnh|pick_address|district|province|ward/u.test(message)?'address':'unknown';
+   const carrierCode=Number.isInteger(code)&&code>=100&&code<=599?code:null;
+   const trace=value=>typeof value==='string'&&/^[a-z0-9_.:-]{1,80}$/i.test(value)?value:null;
+   const diagnostic={httpStatus:response.status,carrierCode,reason,errorCode:trace(data?.error_code),logId:trace(data?.log_id)};
+   console.warn(JSON.stringify({event:'snailchat.ghtk.fee_rejected',...diagnostic}));
+   const hints={
+    verification:'GHTK yêu cầu kiểm tra xác minh tài khoản trước khi tính phí.',
+    access:'GHTK báo lỗi quyền truy cập khi tính phí. Shop kiểm tra quyền Tính phí và cấu hình kết nối.',
+    address:'GHTK báo lỗi địa chỉ khi tính phí. Shop kiểm tra điểm lấy hàng và phường/xã, tỉnh/thành của địa chỉ giao.',
+    unknown:'GHTK chưa chấp nhận thao tác «Tính phí». Shop kiểm tra báo cước trong phần Hãng vận chuyển.'
+   };
+   throw Object.assign(new AppError(422,hints[reason]),{diagnostic});
+  }
+  throw new AppError(422,'GHTK chưa chấp nhận thao tác «'+options.permission+'». Kiểm tra dữ liệu và quyền của token.');
+ }
  return data;
 }
 
