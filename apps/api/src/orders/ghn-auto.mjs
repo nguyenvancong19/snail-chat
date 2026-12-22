@@ -32,21 +32,32 @@ async function locations(path, connection) {
   const cached=catalogCache.get(path);
   if(cached?.expires>Date.now())return cached.data;
   const data=await ghn(path,connection);
-  ensure(Array.isArray(data),502,'GHN chưa trả danh mục địa chỉ.');
+  ensure(Array.isArray(data)&&data.length,502,'GHN chưa trả danh mục địa chỉ.');
   catalogCache.set(path,{data,expires:Date.now()+6*60*60_000});
   return data;
 }
 
 const addressKey=(value)=>String(value??'').normalize('NFC').toLowerCase().trim()
-  .replace(/^(?:thành phố|tp\.?|tỉnh|phường|xã|đặc khu|p\.)\s+/u,'').replace(/\s+/g,' ');
+  .replace(/^(?:thành phố|tp|tỉnh|phường|xã|đặc khu|p|x)(?:\.\s*|\s+)/u,'').replace(/\s+/g,' ');
+const foldedAddressKey=value=>addressKey(String(value??'').normalize('NFD').replace(/\p{M}/gu,'')
+  .replace(/đ/gi,'d').replace(/^(?:thanh pho|tinh|phuong|xa|dac khu)\s+/iu,''));
 function matchedLocation(items, value) {
-  const key=addressKey(value);
-  const canonical=items.filter((item)=>Number(item.status)===1&&addressKey(item.name)===key);
-  if(canonical.length)return canonical.length===1?canonical[0]:null;
-  const aliases=items.filter((item)=>Number(item.status)===1&&Array.isArray(item.extension_names)&&
-    item.extension_names.some((name)=>addressKey(name)===key));
-  return aliases.length===1?aliases[0]:null;
+  const active=items.filter(item=>Number(item?.status)===1);
+  for(const keyOf of [addressKey,foldedAddressKey]){
+    const key=keyOf(value);
+    if(!key)return null;
+    const canonical=active.filter(item=>keyOf(item.name)===key);
+    if(canonical.length)return canonical.length===1?canonical[0]:null;
+    const aliases=active.filter(item=>Array.isArray(item.extension_names)&&
+      item.extension_names.some(name=>keyOf(name)===key));
+    if(aliases.length)return aliases.length===1?aliases[0]:null;
+  }
+  return null;
 }
+const locationId=value=>{
+  const id=typeof value==='number'||typeof value==='string'&&/^\d+$/.test(value)?Number(value):NaN;
+  return Number.isSafeInteger(id)&&id>0?id:null;
+};
 
 export async function resolveGhnAddress(address, connection, forFee=false) {
   const parts=address.split(',').map((value)=>value.trim());
@@ -55,13 +66,17 @@ export async function resolveGhnAddress(address, connection, forFee=false) {
     'Địa chỉ cần có số nhà/đường, phường/xã, tỉnh/thành, cách nhau bằng dấu phẩy.');
   ensure(!/^(quận|huyện|thị xã)\s/iu.test(wardInput),422,
     'Dùng địa chỉ 2 cấp gồm số nhà/đường, phường/xã mới, tỉnh/thành.');
-  const provinces=await locations('v3/master-data/province/all?limit=200',connection);
+  const provinces=await locations('v3/master-data/province/all?offset=0&limit=200',connection);
   const province=matchedLocation(provinces,provinceInput);
-  ensure(province&&Number.isSafeInteger(province._id),422,'Không tìm thấy tỉnh/thành theo danh mục GHN.');
-  const wards=await locations('v3/master-data/ward/all-by-province-id?limit=200&province_id='+province._id,connection);
+  ensure(province,422,'Không tìm thấy tỉnh/thành theo danh mục GHN.');
+  const provinceId=locationId(province._id);
+  ensure(provinceId,502,'GHN chưa trả mã tỉnh/thành hợp lệ.');
+  const wards=await locations('v3/master-data/ward/all-by-province-id?offset=0&limit=200&province_id='+provinceId,connection);
   const ward=matchedLocation(wards,wardInput);
   ensure(ward,422,'Không tìm thấy phường/xã trong tỉnh/thành đã nhập theo danh mục GHN.');
-  if(forFee)return {id:ward._id};
+  const wardId=locationId(ward._id);
+  ensure(wardId,502,'GHN chưa trả mã phường/xã hợp lệ.');
+  if(forFee)return {id:wardId};
   return {to_ward_name:ward.name,to_province_name:province.name,is_new_to_address:true};
 }
 
