@@ -1,0 +1,91 @@
+import {unseal} from '../auth/crypto.mjs';
+import {AppError,choicesOf,ensure,string} from '../http/validation.mjs';
+
+const origin='https://services.giaohangtietkiem.vn';
+
+async function request(connection,path,{method='GET',query,body,permission}){
+ ensure(connection.carrier==='ghtk',400,'Tác vụ này chỉ áp dụng cho GHTK.');
+ let token;
+ try { token=unseal(connection.sealed_token); }
+ catch { throw new AppError(409,'Không mở được token GHTK. Hãy nhập lại token.'); }
+ const headers={Token:token,'Content-Type':'application/json'};
+ if(connection.account_ref)headers['X-Client-Source']=connection.account_ref;
+ const url=new URL(path,origin);
+ if(query)url.search=new URLSearchParams(query).toString();
+ let response;
+ try {
+  response=await fetch(url,{headers,redirect:'error',signal:AbortSignal.timeout(8000),method,
+   ...(body===undefined?{}:{body:JSON.stringify(body)})});
+ }catch{
+  throw new AppError(502,method==='POST'?'Chưa xác minh được kết quả trên GHTK. Hãy đối chiếu vận đơn trước khi thử lại.':'Chưa kết nối được GHTK.');
+ }
+ if(response.status===401)throw new AppError(422,'GHTK từ chối token. Kiểm tra token còn hiệu lực và đã được duyệt.');
+ if(response.status===403)throw new AppError(403,'GHTK từ chối quyền «'+permission+'». Kiểm tra quyền của token và cấu hình truy cập.');
+ if(response.status===404)throw new AppError(404,'GHTK không tìm thấy tài nguyên yêu cầu.');
+ ensure(response.status<500,502,'GHTK đang lỗi. Kiểm tra trạng thái trên trang của hãng.');
+ return response;
+}
+
+export async function ghtkJson(connection,path,options){
+ const response=await request(connection,path,options);
+ const data=await response.json().catch(()=>null);
+ const code=Number(data?.code??data?.status_code);
+ if(code===401)throw new AppError(422,'GHTK từ chối token. Kiểm tra token còn hiệu lực và đã được duyệt.');
+ if(code===403)throw new AppError(403,'GHTK từ chối quyền «'+options.permission+'». Kiểm tra quyền của token và cấu hình truy cập.');
+ ensure(response.ok&&data?.success===true,422,'GHTK chưa chấp nhận thao tác «'+options.permission+'». Kiểm tra dữ liệu và quyền của token.');
+ return data;
+}
+
+const fields=['pick_province','pick_district','pick_ward','pick_street','pick_hamlet',
+ 'customer_province','customer_district','customer_ward','customer_street','customer_hamlet'];
+const required=(value)=>string(value,160,{required:true});
+export async function ghtkLookup(connection,operation,input){
+ if(operation==='warehouses')return ghtkJson(connection,'/services/shipment/list_pick_add',{permission:'Địa chỉ lấy hàng'});
+ if(operation==='products')return ghtkJson(connection,'/services/kho-hang/thong-tin-san-pham',{
+  query:{term:required(input.term)},permission:'Sản phẩm'});
+ if(operation==='address-level4')return ghtkJson(connection,'/services/address/getAddressLevel4',{
+  query:{province:required(input.province),district:required(input.district),ward_street:required(input.ward_street),address:required(input.address)},
+  permission:'Lấy danh sách địa chỉ cấp 4'});
+ const deliver=choicesOf(operation,['pick-time','deliver-time'])==='deliver-time';
+ const mandatory=deliver?['pick_province','pick_district','customer_province','customer_district']:['pick_province','pick_district'];
+ const query={};
+ for(const field of fields){
+  const value=string(input[field],160,{required:mandatory.includes(field)});
+  if(value)query[field]=value;
+ }
+ if(deliver){
+  query.pick_date=required(input.pick_date);
+  ensure(/^\d{4}-\d{2}-\d{2}$/.test(query.pick_date),400,'Ngày lấy hàng phải theo mẫu YYYY-MM-DD.');
+  query.pick_work_shift=choicesOf(String(input.pick_work_shift),['1','2','3']);
+ }
+ return ghtkJson(connection,'/services/shipment/'+operation,{query,permission:deliver?'Lấy danh sách ca giao dự kiến':'Lấy danh sách ca lấy dự kiến'});
+}
+
+function trackingPath(tracking){
+ return encodeURIComponent(ensure(/^[a-z0-9][a-z0-9._-]{0,99}$/i.test(tracking)&&tracking,400,'Mã vận đơn GHTK không hợp lệ.'));
+}
+export function readGhtkOrder(connection,tracking){
+ return ghtkJson(connection,'/services/shipment/v2/'+trackingPath(tracking),{permission:'Trạng thái đơn hàng'});
+}
+export function cancelGhtk(connection,tracking){
+ return ghtkJson(connection,'/services/shipment/cancel/'+trackingPath(tracking),{method:'POST',permission:'Hủy đơn hàng'});
+}
+export async function printGhtk(connection,tracking,pageSize='A6'){
+ const response=await request(connection,'/services/label/'+trackingPath(tracking),{
+  query:{page_size:choicesOf(pageSize,['A5','A6'])},permission:'In nhãn đơn hàng'});
+ ensure(response.ok&&/^application\/pdf\b/i.test(response.headers.get('content-type')??''),422,'GHTK chưa trả nhãn PDF. Kiểm tra vận đơn và quyền in nhãn.');
+ const reader=response.body?.getReader();
+ ensure(reader,502,'Nhãn PDF GHTK bị trống.');
+ const chunks=[];
+ let size=0;
+ for(;;){
+  const {done,value}=await reader.read();
+  if(done)break;
+  size+=value.length;
+  if(size>8*1024*1024){await reader.cancel();throw new AppError(502,'Nhãn PDF GHTK vượt giới hạn tải.');}
+  chunks.push(Buffer.from(value));
+ }
+ const pdf=Buffer.concat(chunks,size);
+ ensure(pdf.subarray(0,5).toString()==='%PDF-',502,'Tệp nhãn GHTK không hợp lệ.');
+ return pdf;
+}

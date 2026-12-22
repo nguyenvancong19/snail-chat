@@ -28,11 +28,21 @@ test('Area, tiers, incomplete parcels',()=>{
 });
 test('Carrier bills sender only, quoted COD exactly once',async()=>{
  const q=await quote('test',p,items,address);
- global.fetch=async(url,opt)=>{global.payload=JSON.parse(opt.body);return {ok:true,json:()=>({success:true,order:{label:'mock'}})}};
+ global.fetch=async(url,opt)=>{global.payload=JSON.parse(opt.body);return Response.json({success:true,order:{label:'mock'}})};
  for(const carrier of ['ghn','ghtk']){
   await book({carrier,account_ref:'shop'},{code:'abc',address,items,freight:{...q,carrier,ref:'shop'}});
   const b=global.payload;
   assert.equal(b.payment_type_id??b.order.is_freeship,1);
   assert.equal(b.cod_amount??b.order.pick_money,772000);
  }
+});
+
+test('keep the configured GHTK pickup address when saving a different carrier',()=>{
+ const origin={name:'Shop',tel:'0900000000',address:'12 Đường A',ward:'Phường B',district:'Quận C',province:'Hà Nội'};
+ const ghtk=policyOf({...p,route:'ghtk',auto:true,origin});
+ const ghn=policyOf({...ghtk,route:'ghn'});
+ assert.deepEqual(ghn.origin,origin);
+ assert.equal(ghn.auto,true);
+ assert.deepEqual(policyOf({...ghn,route:'ghtk'}).origin,origin);
+ assert.throws(()=>policyOf({...p,route:'ghtk',origin:{}}));
 });

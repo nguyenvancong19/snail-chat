@@ -212,7 +212,7 @@ function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, a
       refresh={()=>setRevision((value)=>value+1)}/>}
     {panel==='carriers'&&<section className="card bot-workspace-card sf-carriers">
       <h2>{t('carriers')}</h2>
-      {fees?.id===channel.id&&channel.purpose==='sales'&&<FreightPanel key={channel.id} channel={channel.id} saved={fees.policy} stats={fees.stats} onSave={policy=>setFees({...fees,policy})}/>}
+      {fees?.id===channel.id&&channel.purpose==='sales'&&<FreightPanel key={channel.id} channel={channel.id} saved={fees.policy} draftScope={guideScope} stats={fees.stats} onSave={policy=>setFees({...fees,policy})}/>}
       <h3>Kết nối hãng vận chuyển</h3>
       <p className="dim">Mỗi Page có thể kết nối với tài khoản vận chuyển riêng.</p>
       <div className="sf-links">

@@ -1,3 +1,4 @@
+import {ghtkJson} from './ghtk.mjs';
 import {ensure,string,choicesOf} from '../http/validation.mjs';
 import {all,get,run} from '../db/store.mjs';
 const amount=(x,max=1000000000,min=0)=>ensure(Number.isSafeInteger(x)&&x>=min&&x<=max,400,'Giá trị ngoài giới hạn. Kiểm tra số tiền, cân nặng và kích thước.')&&x;
@@ -23,10 +24,12 @@ export function policyOf(x){
   if(mode==='tiers')rules.sort((a,b)=>b.key-a.key);
  }
  const origin={};
- if(['ghtk','buyer','cheapest'].includes(route)){
-  for(const key of ['name','tel','address','ward','district','province'])origin[key]=string(x.origin?.[key],150,{required:true});
-  ensure(/^0\d{9,10}$/.test(origin.tel),400,'Kiểm tra số điện thoại lấy hàng.');
+ const needsGhtk=['ghtk','buyer','cheapest'].includes(route);
+ for(const key of ['name','tel','address','ward','district','province']){
+  const value=string(x.origin?.[key],150,{required:needsGhtk});
+  if(value)origin[key]=value;
  }
+ if(needsGhtk)ensure(/^0\d{9,10}$/.test(origin.tel),400,'Kiểm tra số điện thoại lấy hàng.');
  return {mode,route,rules,origin,fee:['actual','free'].includes(mode)?0:amount(x.fee,50000000),
   freeFrom:mode==='free'?0:amount(x.freeFrom),auto:route!=='manual'&&x.auto===true,
   cod:x.cod===true,box:parcel(x.box),wrap:amount(x.wrap,5000),note:choicesOf(x.note,['KHONGCHOXEMHANG','CHOXEMHANGKHONGTHU','CHOTHUHANG'])};
@@ -53,14 +56,6 @@ export function destination(address){
  ensure(parts.length&&ward&&province,422,'Thiếu tên đường hoặc phường/xã.');
  return {address:parts.join(', '),ward,province,district};
 }
-async function ghtk(c,path,body){
- const {unseal}=await import('../auth/crypto.mjs');
- const headers={Token:unseal(c.sealed_token),'Content-Type':'application/json'};
- if(c.account_ref)headers['X-Client-Source']=c.account_ref;
- const r=await fetch('https://services.giaohangtietkiem.vn/services/shipment/'+path,{headers,redirect:'error',signal:AbortSignal.timeout(8000),method:body?'POST':'GET',body:body?JSON.stringify(body):undefined});
- const data=await r.json();
- ensure(r.ok&&data.success===true,422,'GHTK chưa chấp nhận yêu cầu.');return data;
-}
 export async function rate(c,p,d,address,box,subtotal){
  if(c.carrier==='ghn'){
  const {ghn,resolveGhnAddress}=await import('./ghn-auto.mjs');
@@ -71,7 +66,7 @@ export async function rate(c,p,d,address,box,subtotal){
  ensure(d.district,422,'GHTK cần thêm quận/huyện giữa phường/xã và tỉnh/thành để báo cước.');
  const o=p.origin;
  const query=new URLSearchParams({...d,pick_province:o.province,pick_district:o.district,pick_ward:o.ward,weight:String(box.weight),value:String(subtotal),transport:'road'});
- const {fee}=await ghtk(c,'fee?'+query);
+ const {fee}=await ghtkJson(c,'/services/shipment/fee',{query,permission:'Tính phí'});
  ensure(fee?.delivery===true&&fee.fee!=null,422,'GHTK chưa hỗ trợ tuyến này.');
  return {carrier:'ghtk',ref:c.account_ref,cost:amount(Number(fee.fee)+Number(fee.insurance_fee??0),50000000)};
 }
@@ -119,9 +114,9 @@ export async function book(c,o){
   return {code:r.order_code,fee:r.total_fee??null,status:'ready_to_pick',label:'Chờ lấy hàng',syncedAt:Date.now(),cod:q.cod};
  }
  const origin=p.origin;
- const r=await ghtk(c,'order',{products:lines.map(l=>({name:l.name+(l.size?' size '+l.size:''),price:l.unit_price,quantity:l.quantity,
+ const r=await ghtkJson(c,'/services/shipment/order',{method:'POST',permission:'Tạo đơn hàng',body:{products:lines.map(l=>({name:l.name+(l.size?' size '+l.size:''),price:l.unit_price,quantity:l.quantity,
   weight:(l.parcel?.weight??q.box.weight/lines.reduce((n,v)=>n+v.quantity,0))/1000})),
-  order:{id,...Object.fromEntries(Object.entries(origin).map(([k,v])=>['pick_'+k,v])),name:o.customer,tel:o.phone,...destination(o.address),hamlet:'Khác',is_freeship:1,pick_money:q.cod,value:q.subtotal,transport:'road',weight_option:'kilogram',total_weight:q.box.weight/1000}});
+  order:{id,...Object.fromEntries(Object.entries(origin).map(([k,v])=>['pick_'+k,v])),name:o.customer,tel:o.phone,...destination(o.address),hamlet:'Khác',is_freeship:1,pick_money:q.cod,value:q.subtotal,transport:'road',weight_option:'kilogram',total_weight:q.box.weight/1000}}});
  ensure(r.order?.label,502,'Thiếu mã vận đơn.');
  return {code:r.order.label,fee:r.order.fee==null?null:Number(r.order.fee)+Number(r.order.insurance_fee??0),status:'created',label:'Đã tạo vận đơn',syncedAt:Date.now(),cod:q.cod};
 }
@@ -156,7 +151,7 @@ export async function syncGhtk(){
    JOIN shop_carriers c ON c.channel_id=s.channel_id AND c.carrier='ghtk'
    JOIN channels p ON p.id=s.channel_id
    WHERE s.carrier='ghtk' AND s.freight IS NOT NULL AND s.tracking<>'' AND s.archived_at IS NULL
-     AND s.status IN ('new','packing','shipping') AND (s.freight_sync IS NULL OR s.freight_sync<=$1)
+     AND s.status IN ('new','packing','shipping') AND NOT (COALESCE(s.shipment,'{}'::jsonb) ? 'cancellationConfirmedAt') AND (s.freight_sync IS NULL OR s.freight_sync<=$1)
    ORDER BY s.freight_sync NULLS FIRST LIMIT 1 FOR UPDATE OF s SKIP LOCKED)
  UPDATE shop_orders o SET freight_sync=$2 FROM due WHERE o.channel_id=due.channel_id AND o.code=due.code
  RETURNING o.*,due.sealed_token,due.account_ref,due.shop_id`,now,now+900000);

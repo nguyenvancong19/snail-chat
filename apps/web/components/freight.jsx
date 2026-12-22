@@ -1,5 +1,5 @@
 'use client';
-import {useState} from 'react';
+import {useEffect,useState} from 'react';
 import {Button} from './ui.jsx';
 import {api} from '../lib/workspace.js';
 import './freight.css';
@@ -9,9 +9,36 @@ const initial={mode:'flat',fee:'',freeFrom:0,rules:[],route:'manual',auto:false,
 const modes={flat:'Đồng giá',zone:'Theo tỉnh, thành',tiers:'Theo giá trị đơn',free:'Miễn phí',actual:'Theo báo giá hãng'};
 const routes={manual:'Shop tự xử lý',ghn:'Giao Hàng Nhanh',ghtk:'Giao Hàng Tiết Kiệm',cheapest:'Cước thấp nhất có báo giá',buyer:'Khách chọn GHN hoặc GHTK'};
 const numeric=(value,set,max=1000000000,min=0)=><input type="number" min={min} max={max} required value={value} onChange={e=>set(e.target.value===''?'':Number(e.target.value))}/>;
-export function FreightPanel({channel,saved,stats,onSave}){
+// Compare the saved policy independently of JSONB key order.
+function policyVersion(value){
+ return JSON.stringify(value,(_,item)=>item&&typeof item==='object'&&!Array.isArray(item)
+  ?Object.fromEntries(Object.keys(item).sort().map(key=>[key,item[key]])):item);
+}
+
+export function FreightPanel({channel,saved,stats,onSave,draftScope}){
  const [enabled,toggle]=useState(!!saved),[p,set]=useState(saved||initial),[busy,load]=useState(false),[error,fail]=useState(''),[notice,report]=useState(''),[demo,preview]=useState(737000),[place,choose]=useState('');
- const update=v=>{set({...p,...v});report('');fail('')};
+ const [dirty,setDirty]=useState(false);
+ const draftKey=draftScope?'snailchat:freight-draft:v1:'+JSON.stringify([draftScope,channel]):null;
+ const version=policyVersion(saved);
+ useEffect(()=>{
+  toggle(!!saved);set(saved||initial);setDirty(false);
+  if(!draftKey)return;
+  try {
+   const draft=JSON.parse(sessionStorage.getItem(draftKey));
+   if(draft?.base===version&&draft.policy&&typeof draft.enabled==='boolean'){
+    toggle(draft.enabled);set(draft.policy);setDirty(true);
+   }
+  }catch{}
+ },[draftKey,version]);
+ function keepDraft(next,active){
+  setDirty(true);
+  if(!draftKey)return;
+  try { sessionStorage.setItem(draftKey,JSON.stringify({base:version,enabled:active,policy:next})); } catch {}
+ }
+ function update(values){
+  const next={...p,...values};
+  set(next);keepDraft(next,enabled);report('');fail('');
+ }
  const zone=p.mode==='zone',steps=p.mode==='tiers',auto=p.route!=='manual',ghtk=auto&&p.route!=='ghn';
  const rule=zone?p.rules.find(r=>r.key===place):steps?[...p.rules].sort((a,b)=>b.key-a.key).find(r=>demo>=r.key):null;
  const charge=p.mode==='free'||p.freeFrom&&demo>=p.freeFrom?0:p.mode==='actual'?null:rule?.fee??p.fee;
@@ -21,12 +48,13 @@ export function FreightPanel({channel,saved,stats,onSave}){
   load(true);fail('');report('');
   try{
    const res=await api('orders/freight','POST',{channel,previous:saved,policy:enabled?p:null});
-   onSave(res.policy);set(res.policy||initial);report('Đã lưu. Đơn đã chốt giữ nguyên phí.');
+   if(draftKey){try { sessionStorage.removeItem(draftKey); } catch {}}
+   onSave(res.policy);set(res.policy||initial);toggle(!!res.policy);setDirty(false);report('Đã lưu. Đơn đã chốt giữ nguyên phí.');
   }catch(err){fail(err.message)}finally{load(false)}
  }
  return <form className="sc-freight" onSubmit={submit}>
   <fieldset disabled={busy}>
-   <div className="sf-setting"><label className="check"><input type="checkbox" checked={enabled} onChange={e=>{toggle(e.target.checked);report('')}}/> <strong>Shop quy định phí giao hàng</strong></label>
+   <div className="sf-setting"><label className="check"><input type="checkbox" checked={enabled} onChange={e=>{toggle(e.target.checked);keepDraft(p,e.target.checked);report('');fail('')}}/> <strong>Shop quy định phí giao hàng</strong></label>
    <p className="dim">{enabled?'Shop trả cước cho hãng. Khách chỉ trả phí đã báo khi chốt đơn.':'Đang dùng thiết lập vận chuyển cũ của Page. Bật để tách phí khách trả và cước hãng.'}</p></div>
    {enabled&&<div className="sf-columns"><div className="sf-stack">
     <h3>Phí giao hàng</h3>
@@ -44,7 +72,7 @@ export function FreightPanel({channel,saved,stats,onSave}){
     </div>}
     {p.mode!=='free'&&<label className="field">Miễn phí từ (đ){numeric(p.freeFrom,freeFrom=>update({freeFrom}))}<small>Nhập 0 để tắt. Khi tiền hàng đạt mức này, khách được miễn phí giao hàng.</small></label>}
     <h3 className="sf-divider">Giao hàng và thu hộ</h3>
-    <label className="field">Đơn vị vận chuyển<select value={p.route} onChange={e=>update({route:e.target.value,auto:false})}>{Object.entries(routes).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
+    <label className="field">Đơn vị vận chuyển<select value={p.route} onChange={e=>update({route:e.target.value,auto:e.target.value==='manual'?false:p.auto})}>{Object.entries(routes).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
     {auto&&<label className="check"><input type="checkbox" checked={p.auto} onChange={e=>update({auto:e.target.checked})}/> Tự tạo vận đơn sau khi chốt</label>}
     <label className="check"><input type="checkbox" checked={p.cod} onChange={e=>update({cod:e.target.checked})}/> Thu hộ (COD) cả tiền hàng còn lại và phí giao hàng</label>
     {!p.cod&&<small>Hãng sẽ không thu tiền. Shop tự đối chiếu thanh toán.</small>}
@@ -66,6 +94,7 @@ export function FreightPanel({channel,saved,stats,onSave}){
     <small>Shop thanh toán cước cho hãng. Khách chỉ trả tổng tiền hiển thị ở trên.</small>
    </aside></div>}
    {error&&<p role="alert" className="formerror">{error}</p>}{notice&&<p role="status">{notice}</p>}
+   {dirty&&<p className="dim" role="status">Có thay đổi chưa lưu. Bấm Lưu chính sách phí để áp dụng cho Page.</p>}
    <div className="sf-save"><Button type="submit" variant="primary">{busy?'Đang lưu…':'Lưu chính sách phí'}</Button></div>
   </fieldset>
   {stats&&<details><summary>Đối soát · {stats.orders} đơn đã có cước</summary>
