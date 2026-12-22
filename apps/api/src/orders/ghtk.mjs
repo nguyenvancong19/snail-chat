@@ -45,6 +45,10 @@ export async function ghtkJson(connection,path,options){
  if(!feeRequest&&code===401)throw new AppError(422,'GHTK từ chối token. Kiểm tra token còn hiệu lực và đã được duyệt.');
  if(!feeRequest&&code===403)throw new AppError(403,'GHTK từ chối quyền «'+options.permission+'». Kiểm tra quyền của token và cấu hình truy cập.');
  if(!response.ok||data?.success!==true){
+  if(options.missingDistrict&&path==='/services/shipment/order'&&response.ok&&
+     (data?.fee?.delivery===false||/\b(?:district|receiver_district|to_district)\b|quận\s*[/,]\s*huyện|quận hoặc huyện/iu.test(data?.message??'')))
+   throw new AppError(422,ghtkDistrictHint);
+
   if(feeRequest){
    const message=typeof data?.message==='string'?data.message.normalize('NFC').toLowerCase():'';
    // Carrier error text can include credentials or delivery details. Log only fixed categories.
@@ -94,6 +98,19 @@ export async function ghtkLookup(connection,operation,input){
  }
  return ghtkJson(connection,'/services/shipment/'+operation,{query,permission:deliver?'Lấy danh sách ca giao dự kiến':'Lấy danh sách ca lấy dự kiến'});
 }
+
+export function ghtkPickupFields(origin){
+ const key=part=>part.normalize('NFC').toLowerCase().replace(/\s+/g,' ');
+ const parts=(origin.address??'').split(',').map(part=>part.trim()).filter(Boolean);
+ const address=parts.filter((part,i)=>!i||!/^(?:phường|xã|thị trấn)\s+/u.test(key(part))||
+  key(part)!==key(parts[i-1])).join(', ');
+ return Object.fromEntries(Object.entries({
+  address_id:origin.address_id,address,province:ghtkPickupProvince(origin),
+  district:origin.district,ward:origin.ward,name:origin.name,tel:origin.tel
+ }).filter(([,value])=>value).map(([field,value])=>['pick_'+field,value]));
+}
+
+export const ghtkDistrictHint='GHTK chưa hỗ trợ tuyến với địa chỉ giao hiện tại. Bạn bổ sung quận/huyện nếu có hoặc nhờ shop kiểm tra lại kho lấy hàng.';
 
 export function ghtkPickupProvince(origin){
  if(origin.province)return origin.province;

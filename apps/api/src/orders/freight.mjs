@@ -1,4 +1,4 @@
-import {ghtkJson,ghtkPickupProvince} from './ghtk.mjs';
+import {ghtkJson,ghtkPickupFields,ghtkDistrictHint} from './ghtk.mjs';
 import {ensure,string,choicesOf} from '../http/validation.mjs';
 import {all,get,run} from '../db/store.mjs';
 const amount=(x,max=1000000000,min=0)=>ensure(Number.isSafeInteger(x)&&x>=min&&x<=max,400,'Giá trị ngoài giới hạn. Kiểm tra số tiền, cân nặng và kích thước.')&&x;
@@ -54,42 +54,23 @@ export function pack(p,items){
 export function destination(address){
  const parts=address.split(',').map(v=>v.trim());
  ensure(parts.length>=3&&parts.every(v=>v.length>=2),422,'Gửi địa chỉ gồm số nhà và đường, phường/xã, tỉnh/thành, cách nhau bằng dấu phẩy.');
- const province=parts.pop(),district=/^(quận|huyện|thị xã|q\.)\s*/iu.test(parts.at(-1))?parts.pop():'',ward=parts.pop();
+ const province=parts.pop(),district=(parts.length===3||/^(quận|huyện|thị xã|q\.)\s*/iu.test(parts.at(-1)))?parts.pop():'',ward=parts.pop();
  ensure(parts.length&&ward&&province,422,'Thiếu tên đường hoặc phường/xã.');
  return {address:parts.join(', '),ward,province,district};
-}
-// GHTK permits three-level addresses and legacy addresses with a district.
-function ghtkDestination(address){
- const parsed=destination(address);
- const parts=address.split(',').map(part=>part.trim());
- if(!parsed.district&&parts.length===4&&
-    !/^(?:phường|xã|thị trấn|p\.|x\.)\s*/iu.test(parts[2])&&
-    (/^(?:phường|xã|thị trấn|p\.|x\.)\s*/iu.test(parts[1])||
-     (/^\d/u.test(parts[0])&&!/\d/.test(parts[1]+parts[2])))){
-  return {address:parts[0],ward:parts[1],district:parts[2],province:parts[3]};
- }
- return parsed;
 }
 export async function rate(c,p,d,address,box,subtotal,onDiagnostic){
  if(c.carrier==='ghn'){
  const {ghn,resolveGhnAddress}=await import('./ghn-auto.mjs');
-  const loc=await resolveGhnAddress([d.address,d.ward,d.province].join(", "),c,true);
+  const loc=await resolveGhnAddress(d,c,true);
   const res=await ghn('v2/shipping-order/fee',c,{...box,service_type_id:2,is_new_to_address:true,to_ward_id_v2:loc.id,to_address_v2:address,insurance_value:0});
   return {carrier:'ghn',ref:c.account_ref,cost:amount(res?.total,50000000)};
  }
- const {district,...destinationFields}=ghtkDestination(address);
- const o=p.origin;
- const province=ghtkPickupProvince(o);
- const pickup=o.address_id?{pick_address_id:o.address_id,
-  ...(province?{pick_province:province}:{}),...(o.ward?{pick_ward:o.ward}:{})
- }:{
-  ...(o.address?{pick_address:o.address}:{}),...(o.province?{pick_province:o.province}:{}),
-  ...(o.district?{pick_district:o.district}:{}),...(o.ward?{pick_ward:o.ward}:{})
- };
+ const {district,...destinationFields}=d;
+ const {pick_name,pick_tel,...pickup}=ghtkPickupFields(p.origin);
  const query=new URLSearchParams({...destinationFields,...(district?{district}:{}),...pickup,
   weight:String(box.weight),value:String(subtotal),transport:'road'});
  const {fee}=await ghtkJson(c,'/services/shipment/fee',{query,permission:'Tính phí',onDiagnostic});
- ensure(fee?.delivery!==false,422,'GHTK báo chưa hỗ trợ tuyến lấy và giao hàng này. Shop cần kiểm tra lại hai địa chỉ hoặc chọn hãng khác.');
+ ensure(fee?.delivery!==false,422,!district?ghtkDistrictHint:'GHTK báo chưa hỗ trợ tuyến lấy và giao hàng này. Shop cần kiểm tra lại hai địa chỉ hoặc chọn hãng khác.');
  ensure(fee?.delivery===true&&fee.fee!=null,422,'GHTK chưa trả báo cước hợp lệ. Shop cần kiểm tra cấu hình lấy hàng và thử lại.');
  return {carrier:'ghtk',ref:c.account_ref,cost:amount(Number(fee.fee)+Number(fee.insurance_fee??0),50000000)};
 }
@@ -99,13 +80,16 @@ export async function quote(id,p,items,address,choice='',paid=0){
  const subtotal=items.reduce((n,l)=>n+l.unit_price*l.quantity,0);
  let result={carrier:'manual',cost:null};
  if(p.route!=='manual'){
-  const routes=p.route==='cheapest'||p.route==='buyer'?['ghn','ghtk']:[p.route];
-  if(p.route==='buyer'){
-   ensure(routes.includes(choice),422,'Gửi lại Họ tên | Số điện thoại | Địa chỉ | GHN hoặc GHTK để chọn hãng.');
-   routes.splice(0,2,choice);
+  const connected=await all('SELECT * FROM shop_carriers WHERE channel_id=$1 AND carrier=ANY($2::text[])',id,['ghn','ghtk']);
+  let links=connected;
+  if(connected.length>1&&p.route==='buyer'){
+   ensure(['ghn','ghtk'].includes(choice),422,'Gửi lại Họ tên | Số điện thoại | Địa chỉ | GHN hoặc GHTK để chọn hãng.');
+   links=connected.filter(c=>c.carrier===choice);
+  }else if(connected.length>1&&p.route!=='cheapest'){
+   links=connected.filter(c=>c.carrier===p.route);
   }
-  const links=await all('SELECT * FROM shop_carriers WHERE channel_id=$1 AND carrier=ANY($2::text[])',id,routes);
   ensure(links.length,422,'Shop cần kiểm tra kết nối giao hàng.');
+  ensure(!links.every(c=>c.carrier==='ghtk')||p.origin?.address_id||p.origin?.address,422,'Shop cần chọn điểm lấy hàng GHTK trước khi tính phí.');
   const rates=await Promise.allSettled(links.map(c=>rate(c,p,d,address,box,subtotal)));
   const ok=rates.filter(r=>r.status==='fulfilled').map(r=>r.value).sort((a,b)=>a.cost-b.cost);
   if(!ok.length)throw rates[0].reason;
@@ -130,16 +114,17 @@ export async function book(c,o){
  if(c.carrier==='ghn'){
  const {ghn,resolveGhnAddress}=await import('./ghn-auto.mjs');
   const d=destination(o.address);
-  const address=await resolveGhnAddress([d.address,d.ward,d.province].join(", "),c);
+  const address=await resolveGhnAddress(d,c);
   const r=await ghn('v2/shipping-order/create',c,{client_order_code:id,to_name:o.customer,to_phone:o.phone,to_address:o.address,...address,...q.box,payment_type_id:1,required_note:p.note,service_type_id:2,cod_amount:q.cod,
    content:lines.map(l=>l.quantity+' × '+l.name+(l.size?' size '+l.size:'')).join(', ').slice(0,255)});
   ensure(r?.order_code,502,'Thiếu mã vận đơn.');
   return {code:r.order_code,fee:r.total_fee??null,status:'ready_to_pick',label:'Chờ lấy hàng',syncedAt:Date.now(),cod:q.cod};
  }
- const origin=p.origin;
- const r=await ghtkJson(c,'/services/shipment/order',{method:'POST',permission:'Tạo đơn hàng',body:{products:lines.map(l=>({name:l.name+(l.size?' size '+l.size:''),price:l.unit_price,quantity:l.quantity,
+ const delivery=destination(o.address);
+ const r=await ghtkJson(c,'/services/shipment/order',{method:'POST',permission:'Tạo đơn hàng',missingDistrict:!delivery.district,body:{products:lines.map(l=>({name:l.name+(l.size?' size '+l.size:''),price:l.unit_price,quantity:l.quantity,
   weight:(l.parcel?.weight??q.box.weight/lines.reduce((n,v)=>n+v.quantity,0))/1000})),
-  order:{id,...Object.fromEntries(Object.entries(origin).map(([k,v])=>['pick_'+k,v])),name:o.customer,tel:o.phone,...ghtkDestination(o.address),hamlet:'Khác',is_freeship:1,pick_money:q.cod,value:q.subtotal,transport:'road',weight_option:'kilogram',total_weight:q.box.weight/1000}}});
+  order:{id,...ghtkPickupFields(p.origin),name:o.customer,tel:o.phone,...delivery,hamlet:'Khác',is_freeship:1,pick_money:q.cod,value:q.subtotal,transport:'road',weight_option:'kilogram',total_weight:q.box.weight/1000}}});
+ ensure(r.fee?.delivery!==false,422,delivery.district?'GHTK báo chưa hỗ trợ tuyến lấy và giao hàng này.':ghtkDistrictHint);
  ensure(r.order?.label,502,'Thiếu mã vận đơn.');
  return {code:r.order.label,fee:r.order.fee==null?null:Number(r.order.fee)+Number(r.order.insurance_fee??0),status:'created',label:'Đã tạo vận đơn',syncedAt:Date.now(),cod:q.cod};
 }
@@ -161,8 +146,12 @@ export async function dispatch(){
   await run(`UPDATE shop_orders SET tracking=$3,carrier=$4,shipment=$5,freight_state='sent',
     ghn_shop=CASE WHEN $4='ghn' THEN $6 END,ghn_next=CASE WHEN $4='ghn' THEN $7::bigint END,updated=GREATEST(updated+1,$7)
     WHERE channel_id=$1 AND code=$2 AND freight_state='sending'`,o.channel_id,o.code,shipment.code,c.carrier,JSON.stringify(shipment),c.account_ref,Date.now());
- }catch{
-  await run("UPDATE shop_orders SET freight_state='check',updated=GREATEST(updated+1,$3) WHERE channel_id=$1 AND code=$2 AND freight_state='sending'",o.channel_id,o.code,Date.now());
+ }catch(error){
+  const hint=o.freight?.carrier==='ghtk'&&error?.message===ghtkDistrictHint?ghtkDistrictHint:null;
+  await run(`UPDATE shop_orders SET freight_state='check',updated=GREATEST(updated+1,$3),
+    shipment=CASE WHEN $4::text IS NULL THEN shipment ELSE
+      COALESCE(shipment,'{}'::jsonb)||jsonb_build_object('bookingHint',$4::text) END
+    WHERE channel_id=$1 AND code=$2 AND freight_state='sending'`,o.channel_id,o.code,Date.now(),hint);
  }
 }
 

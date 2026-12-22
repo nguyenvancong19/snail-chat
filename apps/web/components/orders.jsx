@@ -284,6 +284,7 @@ function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, a
                 {order.tracking&&<small className="dim">{order.code}</small>}
                 <span className="order-state" data-status={order.status}>{(shipment?.label&&copy(shipment.label))||t(order.status)}</span>
                 {order.freight_state&&<small className="dim">{({ready:'Chờ shop gửi',queued:'Đã xếp hàng',sending:'Đang gửi',check:'Cần đối chiếu mã SC-'+order.code,sent:'Đã gửi'})[order.freight_state]} · {order.freight?.carrier?.toUpperCase()}</small>}
+                {owner&&order.freight_state==='check'&&shipment?.bookingHint&&<small className="order-row-warning">{shipment.bookingHint}</small>}
                 {order.ghn_error&&<small className="order-row-warning">{copy("Cần kiểm tra GHN")}</small>}
                 {!order.ghn_error&&order.ghn_shop&&!order.tracking&&order.ghn_next&&<small className="dim">{copy("Chờ tạo vận đơn GHN")}</small>}
                 {shipment?.partial&&<small className="dim">{copy("Giao một phần")}</small>}

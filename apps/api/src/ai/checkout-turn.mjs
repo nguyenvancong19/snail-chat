@@ -9,7 +9,7 @@ const fold=s=>s.toLowerCase().normalize('NFD').replace(/\p{M}/gu,'').replaceAll(
 const labels={name:'họ tên người nhận',phone:'số điện thoại',address:'địa chỉ giao hàng',carrier:'hãng giao hàng (GHN hoặc GHTK)'};
 const namePattern=/^[\p{L}][\p{L} .'-]{1,99}$/u;
 const deliveryKey='delivery_fields';
-const street=/^(?:gửi về|gui ve|giao đến|giao tới|giao về|ship về|địa chỉ(?: nhận hàng)?|dia chi)(?:\s*[:,-]\s*|\s+)(.+)$/iu;
+const street=/^(?:gửi về|gui ve|giao đến|giao tới|giao về|ship về|địa chỉ(?: nhận hàng)?|dia chi|[đd]chi|[đd]\s*\/\s*c|[đd]c)(?:\s*[:,-]\s*|\s+)(.+)$/iu;
 
 // Unknown phrases stay with the conversation agent. Do not turn questions
 // or cancellations into a partial purchase.
@@ -65,6 +65,7 @@ export async function continueCheckout(id,sender,text,bundle,templates,proposal=
     all('SELECT sku,name,price,in_stock,size_stock FROM catalog_products WHERE channel_id=$1',id),
   submit:command=>orderReply(id,sender,text,templates,cases,command),
   blocked:code=>outstanding(id,code,'draft'),
+  hasCarrierChoice:async()=>(await all('SELECT carrier FROM shop_carriers WHERE channel_id=$1',id)).length!==1,
   policy:async()=>(await get('SELECT shipping_policy FROM channels WHERE id=$1',id))?.shipping_policy,
   save:(fields,refresh=false)=>run('UPDATE order_drafts SET delivery_fields=$3,expires=CASE WHEN $4 THEN GREATEST(expires,$5) ELSE expires END WHERE channel_id=$1 AND sender_id=$2 AND customer IS NULL',id,sender,JSON.stringify(fields),refresh,Date.now()+1800000),
   pending:async()=>{
@@ -78,7 +79,7 @@ export async function continueCheckout(id,sender,text,bundle,templates,proposal=
 }
 
 // The simulator supplies an isolated adapter. No implicit fallbacks to live writes.
-export async function checkoutTurn(text,bundle,proposal,{current,catalog,submit,blocked,policy:shipping,save,pending=async()=>({}),savePending=async()=>{},canRecover=async()=>false}){
+export async function checkoutTurn(text,bundle,proposal,{current,catalog,submit,blocked,policy:shipping,save,pending=async()=>({}),savePending=async()=>{},hasCarrierChoice=async()=>true,canRecover=async()=>false}){
  if(/[?？]/.test(text))return null;
  const {parts,remaining,invalid}=splitDelivery(text);
  let d=await current();
@@ -209,7 +210,8 @@ export async function checkoutTurn(text,bundle,proposal,{current,catalog,submit,
  const fields={...saved,...parts};
  delete fields.prompt_count;delete fields.prompt_key;
  const policy=await shipping();
- const keys=Object.keys(labels).filter(k=>k!=='carrier'||policy?.route==='buyer');
+ const requireCarrier=policy?.route==='buyer'&&await hasCarrierChoice();
+ const keys=Object.keys(labels).filter(k=>k!=='carrier'||requireCarrier);
  const missing=keys.filter(k=>!fields[k]);
  if(!missing.length){
    // Persist progress before stock or shipping validation, including on a retry.
