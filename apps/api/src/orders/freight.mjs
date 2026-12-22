@@ -1,5 +1,5 @@
 import {requireDeliveryAddress,shippingError} from './delivery-address.mjs';
-import {ghtkJson,ghtkPickupFields,ghtkRouteError,resolveGhtkDistrict} from './ghtk.mjs';
+import {ghtkJson,dedupeAddress,ghtkPickupFields,ghtkRouteError,resolveGhtkDistrict} from './ghtk.mjs';
 import {ensure,string,choicesOf} from '../http/validation.mjs';
 import {all,get,run} from '../db/store.mjs';
 const amount=(x,max=1000000000,min=0)=>ensure(Number.isSafeInteger(x)&&x>=min&&x<=max,400,'Giá trị ngoài giới hạn. Kiểm tra số tiền, cân nặng và kích thước.')&&x;
@@ -52,7 +52,7 @@ export function pack(p,items){
  length:Math.max(...items.map(l=>l.parcel.length)),width:Math.max(...items.map(l=>l.parcel.width)),
  height:items.reduce((a,l)=>a+l.quantity*l.parcel.height,0)});
 }
-export const destination=requireDeliveryAddress;
+export const destination=address=>requireDeliveryAddress(dedupeAddress(address));
 const carrierAdapters={
  ghn:{rate:rateGhn,book:bookGhn},
  ghtk:{rate:rateGhtk,book:bookGhtk}
