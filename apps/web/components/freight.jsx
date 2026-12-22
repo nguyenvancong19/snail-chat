@@ -15,9 +15,11 @@ function policyVersion(value){
   ?Object.fromEntries(Object.keys(item).sort().map(key=>[key,item[key]])):item);
 }
 
-export function FreightPanel({channel,saved,stats,onSave,draftScope}){
+export function FreightPanel({channel,saved,stats,onSave,draftScope,ghtkConnected,carrierRevision}){
  const [enabled,toggle]=useState(!!saved),[p,set]=useState(saved||initial),[busy,load]=useState(false),[error,fail]=useState(''),[notice,report]=useState(''),[demo,preview]=useState(737000),[place,choose]=useState('');
  const [dirty,setDirty]=useState(false);
+ const [warehouses,setWarehouses]=useState(null),[warehouseError,setWarehouseError]=useState('');
+ const [warehouseReload,reloadWarehouses]=useState(0);
  const draftKey=draftScope?'snailchat:freight-draft:v1:'+JSON.stringify([draftScope,channel]):null;
  const version=policyVersion(saved);
  useEffect(()=>{
@@ -40,14 +42,28 @@ export function FreightPanel({channel,saved,stats,onSave,draftScope}){
   set(next);keepDraft(next,enabled);report('');fail('');
  }
  const zone=p.mode==='zone',steps=p.mode==='tiers',auto=p.route!=='manual',ghtk=auto&&p.route!=='ghn';
+ const loadWarehouses=enabled&&ghtk&&ghtkConnected;
+ useEffect(()=>{
+  setWarehouses(null);setWarehouseError('');
+  if(!loadWarehouses)return;
+  const controller=new AbortController();
+  api('orders/ghtk/lookup','POST',{channel,operation:'warehouses'},controller.signal)
+   .then(({items})=>{if(!controller.signal.aborted)setWarehouses(items);})
+   .catch(err=>{if(!controller.signal.aborted)setWarehouseError(err.message);});
+  return ()=>controller.abort();
+ },[channel,loadWarehouses,carrierRevision,warehouseReload]);
+ const savedWarehouseId=p.origin?.address_id;
+ const warehouseId=warehouses?.some(item=>item.address_id===savedWarehouseId)?savedWarehouseId:
+  !savedWarehouseId&&warehouses?.length===1?warehouses[0].address_id:'';
+ const warehouse=warehouses?.find(item=>item.address_id===warehouseId);
  const rule=zone?p.rules.find(r=>r.key===place):steps?[...p.rules].sort((a,b)=>b.key-a.key).find(r=>demo>=r.key):null;
  const charge=p.mode==='free'||p.freeFrom&&demo>=p.freeFrom?0:p.mode==='actual'?null:rule?.fee??p.fee;
  const editRule=(i,v)=>update({rules:p.rules.map((r,j)=>i===j?{...r,...v}:r)});
  async function submit(e){
-  e.preventDefault();if(busy)return;
+  e.preventDefault();if(busy||(enabled&&ghtk&&(!ghtkConnected||!warehouse)))return;
   load(true);fail('');report('');
   try{
-   const res=await api('orders/freight','POST',{channel,previous:saved,policy:enabled?p:null});
+   const res=await api('orders/freight','POST',{channel,previous:saved,policy:enabled?(ghtk?{...p,origin:{address_id:warehouseId}}:p):null});
    if(draftKey){try { sessionStorage.removeItem(draftKey); } catch {}}
    onSave(res.policy);set(res.policy||initial);toggle(!!res.policy);setDirty(false);report('Đã lưu. Đơn đã chốt giữ nguyên phí.');
   }catch(err){fail(err.message)}finally{load(false)}
@@ -76,9 +92,22 @@ export function FreightPanel({channel,saved,stats,onSave,draftScope}){
     {auto&&<label className="check"><input type="checkbox" checked={p.auto} onChange={e=>update({auto:e.target.checked})}/> Tự tạo vận đơn sau khi chốt</label>}
     <label className="check"><input type="checkbox" checked={p.cod} onChange={e=>update({cod:e.target.checked})}/> Thu hộ (COD) cả tiền hàng còn lại và phí giao hàng</label>
     {!p.cod&&<small>Hãng sẽ không thu tiền. Shop tự đối chiếu thanh toán.</small>}
-    {ghtk&&<div className="sf-stack"><strong>Địa chỉ lấy hàng GHTK</strong><div className="sf-grid">
-     {Object.entries({name:'Tên liên hệ',tel:'Điện thoại',address:'Số nhà, đường',ward:'Phường, xã',district:'Quận, huyện',province:'Tỉnh, thành'}).map(([key,label])=><label className="field" key={key}>{label}<input required value={p.origin[key]||''} onChange={e=>update({origin:{...p.origin,[key]:e.target.value}})}/></label>)}
-    </div></div>}
+    {ghtk&&<div className="sf-stack">
+     <label className="field">Điểm lấy hàng GHTK
+      <select required value={warehouseId} disabled={!warehouses?.length} onChange={e=>update({origin:{address_id:e.target.value}})}>
+       <option value="">Chọn điểm lấy hàng</option>
+       {warehouses?.map(item=><option key={item.address_id} value={item.address_id}>{[item.name,item.address].filter(Boolean).join(' · ')}</option>)}
+      </select>
+     </label>
+     {warehouse&&<small>{warehouse.address}</small>}
+     {!ghtkConnected?<small>Kết nối GHTK cho Page để tải danh sách điểm lấy hàng.</small>:
+      warehouseError?<p role="alert" className="formerror">{warehouseError}</p>:
+      warehouses===null?<small role="status">Đang tải điểm lấy hàng từ GHTK…</small>:
+      !warehouses.length?<small>GHTK chưa trả điểm lấy hàng. Kiểm tra kho trong tài khoản GHTK đã kết nối.</small>:
+      savedWarehouseId&&!warehouse?<small>Điểm đã lưu không có trong danh sách. Chọn lại điểm lấy hàng.</small>:
+      <small>Danh sách lấy từ tài khoản GHTK của Page.</small>}
+     {ghtkConnected&&(warehouses||warehouseError)&&<Button type="button" onClick={()=>reloadWarehouses(n=>n+1)}>Tải lại điểm lấy hàng</Button>}
+    </div>}
     <details><summary>Kiện hàng và đồng kiểm</summary>
      <p className="dim">Khi đủ thông số từng món, cộng cân nặng và chiều cao, lấy chiều dài và rộng lớn nhất. Nếu chưa có thông số nào, dùng kiện mặc định.</p>
      <div className="sf-grid">{Object.entries({weight:'Khối lượng (g)',length:'Dài (cm)',width:'Rộng (cm)',height:'Cao (cm)'}).map(([k,l])=><label className="field" key={k}>{l}{numeric(p.box[k],v=>update({box:{...p.box,[k]:v}}),k==='weight'?19999:200,1)}</label>)}
@@ -95,7 +124,7 @@ export function FreightPanel({channel,saved,stats,onSave,draftScope}){
    </aside></div>}
    {error&&<p role="alert" className="formerror">{error}</p>}{notice&&<p role="status">{notice}</p>}
    {dirty&&<p className="dim" role="status">Có thay đổi chưa lưu. Bấm Lưu chính sách phí để áp dụng cho Page.</p>}
-   <div className="sf-save"><Button type="submit" variant="primary">{busy?'Đang lưu…':'Lưu chính sách phí'}</Button></div>
+   <div className="sf-save"><Button type="submit" variant="primary" disabled={enabled&&ghtk&&(!ghtkConnected||!warehouse)}>{busy?'Đang lưu…':'Lưu chính sách phí'}</Button></div>
   </fieldset>
   {stats&&<details><summary>Đối soát · {stats.orders} đơn đã có cước</summary>
    <p>Phí thu khách {money(stats.charged)} · Cước hãng {money(stats.cost)} · Chênh lệch {money(stats.charged-stats.cost)}</p>

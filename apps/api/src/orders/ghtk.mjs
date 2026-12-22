@@ -61,6 +61,27 @@ export async function ghtkLookup(connection,operation,input){
  return ghtkJson(connection,'/services/shipment/'+operation,{query,permission:deliver?'Lấy danh sách ca giao dự kiến':'Lấy danh sách ca lấy dự kiến'});
 }
 
+export async function ghtkWarehouses(connection){
+ const {data}=await ghtkLookup(connection,'warehouses',{});
+ ensure(Array.isArray(data),502,'GHTK chưa trả danh sách kho hợp lệ.');
+ return data.flatMap(row=>{
+  const address_id=String(row?.pick_address_id??'').trim();
+  const address=typeof row?.address==='string'?row.address.trim():'';
+  if(!address_id||address_id.length>100||!address)return [];
+  const origin={address_id,address};
+  for(const key of ['name','tel','province','district','ward']){
+   const value=row['pick_'+key];
+   if(typeof value==='string'&&value.trim())origin[key]=value.trim();
+  }
+  // Some GHTK warehouse responses only expose the formatted address.
+  const parts=address.split(',').map(part=>part.trim()).slice(1);
+  origin.ward ||= parts.find(part=>/^(?:phường|xã|thị trấn)\s+/iu.test(part));
+  origin.province ||= parts.find(part=>/^(?:tỉnh|thành phố|tp\.?)\s+/iu.test(part));
+  origin.district ||= parts.find(part=>/^(?:quận|huyện|thị xã)\s+/iu.test(part));
+  return [Object.fromEntries(Object.entries(origin).filter(([,value])=>value))];
+ });
+}
+
 function trackingPath(tracking){
  return encodeURIComponent(ensure(/^[a-z0-9][a-z0-9._-]{0,99}$/i.test(tracking)&&tracking,400,'Mã vận đơn GHTK không hợp lệ.'));
 }

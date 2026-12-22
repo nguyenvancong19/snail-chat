@@ -24,9 +24,11 @@ export function policyOf(x){
   if(mode==='tiers')rules.sort((a,b)=>b.key-a.key);
  }
  const origin={};
- const needsGhtk=['ghtk','buyer','cheapest'].includes(route);
+ const addressId=string(x.origin?.address_id,100);
+ if(addressId)origin.address_id=addressId;
+ const needsGhtk=!addressId&&['ghtk','buyer','cheapest'].includes(route);
  for(const key of ['name','tel','address','ward','district','province']){
-  const value=string(x.origin?.[key],150,{required:needsGhtk});
+  const value=string(x.origin?.[key],addressId&&key==='address'?1000:150,{required:needsGhtk});
   if(value)origin[key]=value;
  }
  if(needsGhtk)ensure(/^0\d{9,10}$/.test(origin.tel),400,'Kiểm tra số điện thoại lấy hàng.');
@@ -78,7 +80,9 @@ export async function rate(c,p,d,address,box,subtotal){
  const {district,...destinationFields}=ghtkDestination(address);
  const o=p.origin;
  const query=new URLSearchParams({...destinationFields,...(district?{district}:{}),
-  pick_address:o.address,pick_province:o.province,pick_district:o.district,pick_ward:o.ward,
+  ...(o.address_id?{pick_address_id:o.address_id}:{}),
+  ...(o.address?{pick_address:o.address}:{}),...(o.province?{pick_province:o.province}:{}),
+  ...(o.district?{pick_district:o.district}:{}),...(o.ward?{pick_ward:o.ward}:{}),
   weight:String(box.weight),value:String(subtotal),transport:'road'});
  const {fee}=await ghtkJson(c,'/services/shipment/fee',{query,permission:'Tính phí'});
  ensure(fee?.delivery!==false,422,'GHTK báo chưa hỗ trợ tuyến lấy và giao hàng này. Shop cần kiểm tra lại hai địa chỉ hoặc chọn hãng khác.');

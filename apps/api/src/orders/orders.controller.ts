@@ -1,3 +1,4 @@
+import {ghtkLookup,ghtkWarehouses,cancelGhtk,printGhtk} from './ghtk.mjs';
 import {listChanges,decide,propose,defaults,outstanding,withStableOrder} from './amendments.mjs';
 import {checkLine,sizeKey} from '../catalog/inventory.mjs';
 import {policyOf,quote} from './freight.mjs';
@@ -94,6 +95,60 @@ export class OrdersController {
     return json(res,200,{items,next:rows.length>pageSize?last.created+':'+last.code:null,
       ...(list?{page:list.page,total:list.total}:{}),...(req.actor.memberRole==='OWNER'&&agentIncluded(plan)?{enabled:channel.orders_enabled,aiMode:channel.order_ai_mode,
       templates:channel.order_templates,cases:channel.order_cases}:{})});
+  }
+
+  private async ghtkConnection(actor:AppRequest['actor'], channelId:string) {
+    const channel=await access(actor,channelId);
+    const connection=ensure(await get("SELECT * FROM shop_carriers WHERE channel_id=$1 AND carrier='ghtk'",channel.id),
+      409,'Kết nối GHTK trước khi sử dụng.');
+    return {channel,connection};
+  }
+
+  @Post('ghtk/lookup')
+  async lookupGhtk(@Req() req:AppRequest,@Res() res:Response) {
+    const body=await jsonBody(req);
+    const {channel,connection}=await this.ghtkConnection(req.actor,string(body.channel,50,{required:true}));
+    const operation=choicesOf(body.operation,['warehouses','products','address-level4','pick-time','deliver-time']);
+    await throttle('ghtk-lookup:'+channel.id,30,60_000);
+    if(operation==='warehouses'){
+      const items=await ghtkWarehouses(connection);
+      return json(res,200,{items:items.map(({address_id,address,name})=>({address_id,address,name}))});
+    }
+    return json(res,200,await ghtkLookup(connection,operation,body));
+  }
+
+  @Post('ghtk/print')
+  async printGhtkLabel(@Req() req:AppRequest,@Res() res:Response) {
+    const body=await jsonBody(req);
+    const {channel,connection}=await this.ghtkConnection(req.actor,string(body.channel,50,{required:true}));
+    const code=string(body.code,16,{required:true}).toUpperCase();
+    await throttle('ghtk-print:'+channel.id,20,60_000);
+    const order=ensure(await get("SELECT tracking,freight FROM shop_orders WHERE channel_id=$1 AND code=$2 AND carrier='ghtk' AND archived_at IS NULL AND tracking<>''",
+      channel.id,code),404,'Không tìm thấy vận đơn GHTK.');
+    ensure(!order.freight||order.freight.ref===connection.account_ref,409,'Tài khoản vận chuyển đã thay đổi.');
+    const pdf=await printGhtk(connection,order.tracking,body.pageSize);
+    res.set({'Content-Type':'application/pdf','Content-Disposition':'attachment; filename="ghtk-label.pdf"','Cache-Control':'no-store'});
+    return res.send(pdf);
+  }
+
+  @Post('ghtk/cancel')
+  async cancelGhtkShipment(@Req() req:AppRequest,@Res() res:Response) {
+    const body=await jsonBody(req);
+    const {channel,connection}=await this.ghtkConnection(req.actor,string(body.channel,50,{required:true}));
+    const code=string(body.code,16,{required:true}).toUpperCase();
+    ensure(body.confirm===true&&Number.isSafeInteger(body.updated),400,'Xác nhận hủy vận đơn GHTK và gửi phiên bản đơn hiện tại.');
+    await throttle('ghtk-cancel:'+channel.id,10,60_000);
+    await withStableOrder(channel.id,code,async()=>{
+      const order=ensure(await get("SELECT tracking,freight,updated,shipment FROM shop_orders WHERE channel_id=$1 AND code=$2 AND carrier='ghtk' AND archived_at IS NULL AND tracking<>'' AND status IN ('new','packing','cancelled') AND COALESCE(freight_state,'') NOT IN ('queued','sending','check')",
+        channel.id,code),409,'Đơn không đủ điều kiện gửi yêu cầu hủy vận đơn GHTK.');
+      ensure(order.updated===body.updated,409,'Đơn đã thay đổi. Hãy tải lại.');
+      ensure(!order.freight||order.freight.ref===connection.account_ref,409,'Tài khoản vận chuyển đã thay đổi.');
+      if(order.shipment?.cancellationConfirmedAt)return;
+      await cancelGhtk(connection,order.tracking);
+      await run("UPDATE shop_orders SET shipment=COALESCE(shipment,'{}'::jsonb)||$3::jsonb,updated=GREATEST(updated+1,$4) WHERE channel_id=$1 AND code=$2",
+        channel.id,code,JSON.stringify({cancellationConfirmedAt:Date.now(),label:'GHTK đã xác nhận hủy'}),Date.now());
+    });
+    return json(res,200,{ok:true});
   }
 
   @Post('ghn/print')
@@ -350,13 +405,23 @@ export class OrdersController {
     const c=await access(req.actor,string(body.channel,50,{required:true}));
     ensure(c.page_purpose==="sales"&&c.platform==="fb",409,"Chọn Page bán hàng để cấu hình phí.");
     const policy=policyOf(body.policy);
+    let ghtkToken:string|null=null;
     if(policy&&policy.route!=='manual'){
       const links=await all('SELECT carrier FROM shop_carriers WHERE channel_id=$1',c.id);
       const needed=['buyer','cheapest'].includes(policy.route)?['ghn','ghtk']:[policy.route];
       ensure(needed.every(key=>links.some(l=>l.carrier===key)),409,'Kết nối các hãng được chọn trước khi lưu.');
+      if(needed.includes('ghtk')){
+        ensure(policy.origin.address_id,400,'Chọn điểm lấy hàng từ danh sách GHTK.');
+        const {connection}=await this.ghtkConnection(req.actor,c.id);
+        await throttle('ghtk-lookup:'+c.id,30,60_000);
+        policy.origin=ensure((await ghtkWarehouses(connection)).find(row=>row.address_id===policy.origin.address_id),
+          422,'Điểm lấy hàng không có trong tài khoản GHTK đã kết nối. Tải lại danh sách và chọn kho.');
+        ghtkToken=connection.sealed_token;
+      }
     }
-    const saved=await run('UPDATE channels SET shipping_policy=$2 WHERE id=$1 AND shipping_policy IS NOT DISTINCT FROM $3::jsonb',
-      c.id,policy?JSON.stringify(policy):null,body.previous?JSON.stringify(body.previous):null);
+    const saved=await run(`UPDATE channels SET shipping_policy=$2 WHERE id=$1 AND shipping_policy IS NOT DISTINCT FROM $3::jsonb
+      AND ($4::text IS NULL OR EXISTS(SELECT 1 FROM shop_carriers WHERE channel_id=$1 AND carrier='ghtk' AND sealed_token=$4))`,
+      c.id,policy?JSON.stringify(policy):null,body.previous?JSON.stringify(body.previous):null,ghtkToken);
     ensure(saved.changes,409,'Cấu hình đã thay đổi. Tải lại trước khi sửa.');
     return json(res,200,{policy});
   }
