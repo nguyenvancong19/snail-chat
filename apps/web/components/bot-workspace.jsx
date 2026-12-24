@@ -15,7 +15,7 @@ import { AiDraft } from './openrouter.jsx';
 import { AgentDocuments } from './page-documents.jsx';
 import { TemplatesEditor } from './messenger.jsx';
 import { BotForm, Dialog } from './forms.jsx';
-import { Button, CardHead, Chip, Empty, Field, PageAvatar, Title } from './ui.jsx';
+import { Toggle, Button, CardHead, Chip, Empty, Field, PageAvatar, Title } from './ui.jsx';
 
 function BotScope({ channels, channel, kind, setSelectedChannel, setBotKind, showSurface=true }) {
   const {copy}=useDisplayLocale();
@@ -70,7 +70,7 @@ function FaqForm({ item, channel, onSave, close }) {
     <Field label={copy("Khi khớp FAQ")}><select name="action" defaultValue={item?.action??'review'}>
       <option value="review">{copy("Chờ duyệt")}</option><option value="auto">{copy("Tự gửi khi bot cho phép")}</option>
     </select></Field>
-    <label className="check"><input name="enabled" type="checkbox" defaultChecked={item?.enabled!==false}/> {copy("Bật FAQ")}</label>
+    <label className="check"><Toggle name="enabled" defaultChecked={item?.enabled!==false}/> {copy("Bật FAQ")}</label>
   </Dialog>;
 }
 
@@ -143,7 +143,8 @@ function FaqList({ faqs, channel, kind, save }) {
           <small className="dim">{faq.enabled===false?copy("Đang tắt"):copy("Đang bật")} · {faq.action==='auto'?copy("Tự gửi khi bot cho phép"):copy("Chờ duyệt")}</small>
         </div>
         <div className="faq-actions">
-          <Button disabled={busy} onClick={()=>toggle(index)}>{faq.enabled===false?copy("Bật"):copy("Tắt")}</Button>
+          <Toggle checked={faq.enabled!==false} disabled={busy} aria-label={copy("Bật FAQ")+" · "+faq.name}
+            onChange={()=>toggle(index)}/>
           <Button disabled={busy} onClick={()=>setEdit({index,item:faq,previous:faqs})}>{copy("Sửa")}</Button>
           <Button disabled={busy} variant="danger" onClick={()=>setRemove({index,item:faq,previous:faqs})}>{copy("Xóa")}</Button>
         </div>
@@ -260,13 +261,13 @@ function UnifiedAgentForm({channel,save,orderManagement,hasGeneralFile}){
         <label className="comment-flow-option">
           <span><strong>{copy("Trả lời công khai")}</strong>
             <small>{copy("Đăng phản hồi của Page ngay dưới bình luận.")}</small></span>
-          <input type="checkbox" role="switch" checked={commentPublicReply}
+          <Toggle checked={commentPublicReply}
             onChange={(event)=>setCommentPublicReply(event.target.checked)}/>
         </label>
         <label className="comment-flow-option">
           <span><strong>{copy("Nhắn riêng qua Messenger")}</strong>
             <small>{copy("Gửi tin nhắn cho người đã bình luận.")}</small></span>
-          <input type="checkbox" role="switch" checked={commentPrivateReply}
+          <Toggle checked={commentPrivateReply}
             onChange={(event)=>setCommentPrivateReply(event.target.checked)}/>
         </label>
       </div>
@@ -294,7 +295,7 @@ function UnifiedAgentForm({channel,save,orderManagement,hasGeneralFile}){
         {!hasGeneralFile&&<p className="bot-hint">{copy("Dùng một mục trên mỗi dòng, giữ nguyên tên mục bên dưới, thêm dấu hai chấm rồi nhập thông tin của shop.")} <code>Giờ mở cửa · Địa chỉ cửa hàng · Liên hệ công khai · Ưu đãi</code></p>}
       </div>
     </details>}
-    {channel.platform==='fb'&&channel.purpose==='sales'&&orderManagement&&<label className="check"><input type="checkbox" checked={checkout}
+    {channel.platform==='fb'&&channel.purpose==='sales'&&orderManagement&&<label className="check"><Toggle checked={checkout}
       onChange={(event)=>setCheckout(event.target.checked)}/> {copy("Cho phép agent chốt và tạo đơn trong Messenger")}</label>}
     {channel.platform==='fb'&&channel.purpose==='sales'&&orderManagement&&<p className="bot-hint">{copy("Tạo đơn cần chế độ Tự động xử lý và xác nhận của khách.")}</p>}
   </Dialog>;

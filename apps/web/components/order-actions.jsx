@@ -5,7 +5,7 @@ import { useDisplayLocale } from '../lib/display-locale.jsx';
 import { useState } from 'react';
 import { api } from '../lib/workspace.js';
 import { Dialog } from './forms.jsx';
-import { Button, Field } from './ui.jsx';
+import { Toggle, Button, Field } from './ui.jsx';
 
 const labels={edit:'Sửa thông tin giao hàng',cod:'Đổi COD',print:'In vận đơn GHN',cancel:'Hủy vận đơn GHN',
   redeliver:'Yêu cầu giao lại',return:'Yêu cầu trả hàng',sync:'Đồng bộ GHN',archive:'Ẩn khỏi danh sách',restore:'Khôi phục đơn'};
@@ -36,7 +36,7 @@ export function CreateOrder({channel,ghn,policy,close,complete}){
     {policy&&<><Field label="Đã nhận trước (đ)"><input name="paid" type="number" min={0} defaultValue={0}/></Field>
       {policy.route==='buyer'&&<Field label="Hãng khách chọn"><select name="choice" required><option value="">Chọn hãng</option><option value="ghn">GHN</option><option value="ghtk">GHTK</option></select></Field>}
       <p className="dim">Áp dụng phí của Page. {policy.auto?'Tạo vận đơn tự động.':'Shop xử lý vận đơn sau khi tạo.'} {policy.cod?'Thu hộ phần còn lại.':'Không thu hộ.'}</p></>}
-    {!policy&&ghn&&<label className="check"><input name="sendToGhn"  type="checkbox"/> {copy("Gửi sang GHN sau khi tạo đơn")}</label>}
+    {!policy&&ghn&&<label className="check"><Toggle name="sendToGhn"  /> {copy("Gửi sang GHN sau khi tạo đơn")}</label>}
   </Dialog>;
 }
 

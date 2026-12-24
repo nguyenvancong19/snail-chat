@@ -11,7 +11,7 @@ import { api, formatDate } from '../lib/workspace.js';
 import { Dialog } from './forms.jsx';
 import { Icon } from './icons.jsx';
 import { chartCurrency, chartDate, TimeChart } from './stat-charts.jsx';
-import { Button, CardHead, Chip, Empty, Field, MetricGrid, Title } from './ui.jsx';
+import { Toggle, Button, CardHead, Chip, Empty, Field, MetricGrid, Title } from './ui.jsx';
 
 const vnd=(intl)=>new Intl.NumberFormat(intl,{style:'currency',currency:'VND'}).format;
 const newPlan={code:'',name:'',description:'',page_limit:1,staff_limit:1,duration_days:30,available:false};
@@ -62,7 +62,7 @@ function TermPromotionEditor({prices,rules,setRules}) {
         <Field label={copy('Chu kỳ áp dụng')}><select value={month} onChange={event=>setActive(Number(event.target.value))}>
           {terms.map(term=><option key={term} value={term}>{termLabel(term,copy)}{rules[term]?.enabled?' · '+copy('Có ưu đãi'):''}</option>)}
         </select></Field>
-        <label className="billing-checkbox"><input type="checkbox" checked={rule.enabled}
+        <label className="billing-checkbox"><Toggle checked={rule.enabled}
           onChange={event=>{
             const enabled=event.target.checked;
             update(!enabled&&!promotion?{enabled,kind:'percent',value:20}:{enabled});
@@ -385,7 +385,7 @@ function AdminTokenWallet(){
           price_vnd:Number(form.get('price_vnd'))},undefined,editing.version);
         await load();
       }}>
-      <label className="check"><input type="checkbox" name="enabled" defaultChecked={editing.enabled}/>{copy('Mở bán token nạp thêm')}</label>
+      <label className="check"><Toggle name="enabled" defaultChecked={editing.enabled}/>{copy('Mở bán token nạp thêm')}</label>
       <div className="form-grid">
         <Field label={copy('Số token mỗi lần nạp')}><input name="tokens" type="number" min="1" max="1000000000" required defaultValue={editing.tokens}/></Field>
         <Field label={copy('Giá mỗi lần nạp (VNĐ)')}><input name="price_vnd" type="number" min="1000" max="999999999" required defaultValue={editing.price_vnd}/></Field>
@@ -780,7 +780,7 @@ function PlanEditor({ plan, close, save }) {
       <legend>{copy("Chức năng của gói")}</legend>
       <div className="billing-feature-grid">
         {planFeatures.map(([key,label])=><label className="billing-checkbox" key={key}>
-          <input type="checkbox" checked={features[key]} onChange={event=>setFeatures({...features,[key]:event.target.checked})}/>
+          <Toggle checked={features[key]} onChange={event=>setFeatures({...features,[key]:event.target.checked})}/>
           {copy(label)}
         </label>)}
       </div>
@@ -840,7 +840,7 @@ function PlanEditor({ plan, close, save }) {
         setBenefits((items)=>[...items,{id,name:'',description:''}]);
       }}>{copy("Thêm quyền lợi")}</Button>
     </fieldset>
-    {!free&&<label className="billing-checkbox"><input type="checkbox" name="available" defaultChecked={plan.available}/> {copy("Mở bán khi đã đặt giá")}</label>}
+    {!free&&<label className="billing-checkbox"><Toggle name="available" defaultChecked={plan.available}/> {copy("Mở bán khi đã đặt giá")}</label>}
   </Dialog>;
 }
 

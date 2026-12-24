@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useDisplayLocale } from '../lib/display-locale.jsx';
 import { agentSounds, deviceSoundOn, playAgentSound, setDeviceSound, soundRequest, unlockAgentAudio } from '../lib/agent-alert-sounds.js';
 import { Icon } from './icons.jsx';
-import { Button } from './ui.jsx';
+import { Toggle, Button } from './ui.jsx';
 
 export function AgentAlertSounds({shop,owner}){
   const {copy}=useDisplayLocale();
@@ -93,7 +93,7 @@ export function AgentAlertSounds({shop,owner}){
           <div className="agent-sound-heading"><span className="agent-sound-icon"><Icon name={icon}/></span><div>
             <h3>{copy(label)}</h3><p className="dim">“{copy(phrase)}”</p>
           </div></div>
-          {owner?<label className="agent-sound-switch"><input type="checkbox" role="switch" aria-label={copy(label)}
+          {owner?<label className="agent-sound-switch"><Toggle aria-label={copy(label)}
             checked={on} disabled={!!busy} onChange={event=>void change(kind,'/'+kind,{method:'PATCH',
               headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:event.target.checked})},'Đã lưu trạng thái âm báo.')}/>
             <span>{copy(on?'Đang bật':'Đang tắt')}</span></label>:<span className="dim">{copy(on?'Đang bật':'Đang tắt')}</span>}

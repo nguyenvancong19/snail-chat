@@ -847,7 +847,7 @@ dialog:has(.order-print-frame){width:min(960px,calc(100vw - 24px))}
 .comment-flow-option strong,
 .comment-flow-option small { display: block; overflow-wrap: anywhere; }
 .comment-flow-option small { margin-top: 3px; color: var(--muted); }
-.comment-flow-option input {
+.ui-toggle {
   appearance: none;
   box-sizing: border-box;
   width: 40px;
@@ -860,7 +860,7 @@ dialog:has(.order-print-frame){width:min(960px,calc(100vw - 24px))}
   color: var(--muted);
   cursor: pointer;
 }
-.comment-flow-option input::before {
+.ui-toggle::before {
   content: "";
   display: block;
   width: 14px;
@@ -869,13 +869,24 @@ dialog:has(.order-print-frame){width:min(960px,calc(100vw - 24px))}
   border-radius: 50%;
   background: currentColor;
 }
-.comment-flow-option input:checked {
+.ui-toggle:checked {
   border-color: var(--control-accent, var(--purple));
   background: var(--control-accent, var(--purple));
   color: white;
 }
-.comment-flow-option input:checked::before { transform: translateX(16px); }
-.comment-flow-option input:focus-visible { outline: 2px solid var(--control-accent, var(--purple)); outline-offset: 3px; }
+.ui-toggle:checked::before { transform: translateX(16px); }
+.ui-toggle:focus-visible { outline: 2px solid var(--control-accent, var(--purple)); outline-offset: 3px; }
+.ui-toggle { flex: 0 0 auto; min-width: 40px; vertical-align: middle; }
+.ui-toggle:disabled { opacity: .55; cursor: not-allowed; }
+:is(label.check,label.billing-checkbox,label.tr-skip):has(> .ui-toggle) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+}
+:is(label.check,label.billing-checkbox,label.tr-skip) > .ui-toggle { order: 1; margin-inline-start: auto; }
+.faq-actions > .ui-toggle { align-self: center; }
+
 .comment-flow-settings .bot-hint { margin-top: 12px; }
 .comment-flow-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-block: 8px; }
 .comment-flow-actions .button { margin: 0; min-height: 32px; }

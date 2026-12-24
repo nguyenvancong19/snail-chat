@@ -84,3 +84,8 @@ export function PostThumbnail({ post }) {
       onError={(event)=>{event.currentTarget.hidden=true;}}/>}
   </span>;
 }
+
+
+export function Toggle({className='',...props}) {
+  return <input {...props} type="checkbox" role="switch" className={['ui-toggle',className].filter(Boolean).join(' ')}/>;
+}

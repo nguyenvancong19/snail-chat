@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useDisplayLocale } from '../lib/display-locale.jsx';
 import { api } from '../lib/workspace.js';
-import { Button, CardHead, Chip, Field, MetricGrid, Title } from './ui.jsx';
+import { Toggle, Button, CardHead, Chip, Field, MetricGrid, Title } from './ui.jsx';
 import { chartDate, TimeChart } from './stat-charts.jsx';
 
 const endpoint = 'admin/openrouter';
@@ -186,7 +186,7 @@ export function AdminAiSettings() {
             <h3>{copy('Nhà cung cấp chính')}</h3>
             <ProviderFields target="primary" providers={providers} draft={draft.primary} saved={saved}
               edit={changes=>edit('primary',changes)}/>
-            <label className="check ai-enabled"><input type="checkbox" checked={draft.enabled}
+            <label className="check ai-enabled"><Toggle checked={draft.enabled}
               onChange={event=>{setDraft({...draft,enabled:event.target.checked});setNotice(false);}}/>{copy('Bật AI cho hệ thống')}</label>
             {testControl('primary',primary.ready)}
           </fieldset>
@@ -197,7 +197,7 @@ export function AdminAiSettings() {
             </summary>
             <fieldset disabled={!!busy} className="ai-provider-fields ai-backup-fields">
               <p className="bot-hint">{copy('Agent tự chuyển sang nhà cung cấp dự phòng nếu nhà cung cấp chính gián đoạn hoặc API key hết số dư.')}</p>
-              <label className="check ai-enabled"><input type="checkbox" checked={backupEnabled}
+              <label className="check ai-enabled"><Toggle checked={backupEnabled}
                 onChange={event=>edit('backup',{enabled:event.target.checked})}/>{copy('Bật chuyển dự phòng tự động')}</label>
               {backupEnabled&&<>
                 <ProviderFields target="backup" providers={providers} draft={draft.backup} saved={savedBackup}

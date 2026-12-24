@@ -1,6 +1,6 @@
 'use client';
 import {useEffect,useState} from 'react';
-import {Button} from './ui.jsx';
+import { Toggle, Button } from './ui.jsx';
 import {api} from '../lib/workspace.js';
 import './freight.css';
 
@@ -105,7 +105,7 @@ export function FreightPanel({channel,saved,stats,onSave,draftScope,ghtkConnecte
  }
  return <><form className="sc-freight" onSubmit={submit}>
   <fieldset disabled={busy}>
-   <div className="sf-setting"><label className="check"><input type="checkbox" checked={enabled} onChange={e=>{toggle(e.target.checked);keepDraft(p,e.target.checked);report('');fail('')}}/> <strong>Shop quy định phí giao hàng</strong></label>
+   <div className="sf-setting"><label className="check"><Toggle checked={enabled} onChange={e=>{toggle(e.target.checked);keepDraft(p,e.target.checked);report('');fail('')}}/> <strong>Shop quy định phí giao hàng</strong></label>
    <p className="dim">{enabled?'Shop trả cước cho hãng. Khách chỉ trả phí đã báo khi chốt đơn.':'Đang dùng thiết lập vận chuyển cũ của Page. Bật để tách phí khách trả và cước hãng.'}</p></div>
    {enabled&&<div className="sf-columns"><div className="sf-stack">
     <h3>Phí giao hàng</h3>
@@ -124,8 +124,8 @@ export function FreightPanel({channel,saved,stats,onSave,draftScope,ghtkConnecte
     {p.mode!=='free'&&<label className="field">Miễn phí từ (đ){numeric(p.freeFrom,freeFrom=>update({freeFrom}))}<small>Nhập 0 để tắt. Khi tiền hàng đạt mức này, khách được miễn phí giao hàng.</small></label>}
     <h3 className="sf-divider">Giao hàng và thu hộ</h3>
     <label className="field">Đơn vị vận chuyển<select value={p.route} onChange={e=>update({route:e.target.value,auto:e.target.value==='manual'?false:p.auto})}>{Object.entries(routes).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
-    {auto&&<label className="check"><input type="checkbox" checked={p.auto} onChange={e=>update({auto:e.target.checked})}/> Tự tạo vận đơn sau khi chốt</label>}
-    <label className="check"><input type="checkbox" checked={p.cod} onChange={e=>update({cod:e.target.checked})}/> Thu hộ (COD) cả tiền hàng còn lại và phí giao hàng</label>
+    {auto&&<label className="check"><Toggle checked={p.auto} onChange={e=>update({auto:e.target.checked})}/> Tự tạo vận đơn sau khi chốt</label>}
+    <label className="check"><Toggle checked={p.cod} onChange={e=>update({cod:e.target.checked})}/> Thu hộ (COD) cả tiền hàng còn lại và phí giao hàng</label>
     {!p.cod&&<small>Hãng sẽ không thu tiền. Shop tự đối chiếu thanh toán.</small>}
     {ghtk&&<div className="sf-stack">
      <label className="field">Điểm lấy hàng GHTK

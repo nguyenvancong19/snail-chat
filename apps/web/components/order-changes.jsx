@@ -1,6 +1,6 @@
 'use client';
 import {useEffect,useState} from 'react';
-import {Button,Field} from './ui.jsx';
+import { Toggle, Button,Field } from './ui.jsx';
 import {api} from '../lib/workspace.js';
 import './order-changes.css';
 
@@ -37,7 +37,7 @@ export function OrderChanges({channel,owner,initial,refresh}){
   {notice&&<p className="notice" role="status">{notice}</p>}
   {data&&<fieldset disabled={busy}>
    {owner&&<details><summary>Quyền thay đổi đơn</summary>
-    {Object.entries(rights).map(([k,label])=><label key={k} className="check"><input type="checkbox" checked={data.settings[k]} onChange={e=>load({...data,settings:{...data.settings,[k]:e.target.checked}})}/>{label}</label>)}
+    {Object.entries(rights).map(([k,label])=><label key={k} className="check"><Toggle checked={data.settings[k]} onChange={e=>load({...data,settings:{...data.settings,[k]:e.target.checked}})}/>{label}</label>)}
     <Button onClick={()=>submit('settings',{settings:data.settings})}>Lưu quyền</Button>
    </details>}
    <Field label="Đơn cần sửa"><select value={code} onChange={e=>{const k=e.target.value;choose(k);edit(data.orders.find(o=>o.code===k)?.items||[]);fail('');say('')}}>

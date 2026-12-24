@@ -12,7 +12,7 @@ import { Dialog } from './forms.jsx';
 import { OrderPrint } from './order-print.jsx';
 import { CreateOrder, GhnOrderActions, OrderAction, OrderMenu } from './order-actions.jsx';
 import { BuyerVerification, CheckoutCases } from './order-verification.jsx';
-import { Button, Empty, Field, MetricGrid, Title } from './ui.jsx';
+import { Toggle, Button, Empty, Field, MetricGrid, Title } from './ui.jsx';
 import { chartDate, DonutChart, TimeChart } from './stat-charts.jsx';
 
 const orderStatuses=['new','packing','shipping','delivered','cancelled'];
@@ -53,7 +53,7 @@ function GhnSettings({ connection, channel, close, refresh }) {
     await api('orders/ghn/settings','POST',{channel,shop:connection.account_ref,enabled,...options});
     refresh();
   }}>
-    <label className="check"><input type="checkbox" checked={enabled} onChange={(event)=>setEnabled(event.target.checked)}/>
+    <label className="check"><Toggle checked={enabled} onChange={(event)=>setEnabled(event.target.checked)}/>
       {copy("Tự gửi đơn mới đã chốt sang GHN")}</label>
     {enabled&&<>
       <p className="dim">{copy("GHN lấy hàng tại địa chỉ đã lưu của Shop ID")} {connection.account_ref}{copy(". Nhập thông số mặc định cho cả kiện hàng. Hiện hỗ trợ một kiện dưới 20 kg.")}</p>

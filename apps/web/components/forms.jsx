@@ -5,7 +5,7 @@ import { useDisplayLocale } from '../lib/display-locale.jsx';
 import { useEffect, useId, useRef, useState } from 'react';
 import { industryOptions, acknowledgementTemplates, decideBotReply, renderBotReply, validateBotPolicy } from '@reeldesk/bot-rules';
 import { channelIdentity } from '../lib/workspace.js';
-import { Brand, Button, Field, FilePicker, PlatformIcon } from './ui.jsx';
+import { Toggle, Brand, Button, Field, FilePicker, PlatformIcon } from './ui.jsx';
 import { AiDraft } from './openrouter.jsx';
 import { Icon } from './icons.jsx';
 
@@ -345,7 +345,7 @@ export function BotForm({ channel, post, messaging=false, close, save, inline=fa
       {Object.entries(options).map(([id,label])=><option value={id} key={id}>{copy(label)}</option>)}
     </select></Field>
     {facebookPost&&<div>
-      <label className="check"><input type="checkbox" name="syncComments" defaultChecked={!!post.commentSync}/> {copy("Theo dõi bình luận qua API")}</label>
+      <label className="check"><Toggle name="syncComments" defaultChecked={!!post.commentSync}/> {copy("Theo dõi bình luận qua API")}</label>
       <p className="bot-hint">{copy("SnailChat kiểm tra bài này khoảng 8 giây/lần. Bình luận có trước lúc bật được đưa vào Chờ xử lý.")}</p>
     </div>}
     {editing&&<div className="bot-section">

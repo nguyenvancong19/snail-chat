@@ -1,7 +1,7 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
 import {api} from '../lib/workspace.js';
-import {Button,CardHead} from './ui.jsx';
+import { Toggle, Button,CardHead } from './ui.jsx';
 import './training.css';
 
 import {industryOptions,switchIndustry,trainingIssue,trainingSkip} from '@reeldesk/bot-rules';
@@ -165,7 +165,7 @@ export function Training({channel,files,applied,legacy}){
        suggestions[group.id]?.[key]?<textarea {...attrs} rows={3} maxLength={300} placeholder={skipped?trainingSkip:example} onChange={e=>update({[key]:e.target.value.replace(/[\r\n]+/g,' ')})}/>:
        <input {...attrs} maxLength={300} placeholder={skipped?trainingSkip:'Ví dụ: '+example}/>}
       <small id={'help-'+key}>{show?<span className="formerror">{issue}</span>:<>{!Array.isArray(hint)&&!hint.startsWith('Ví dụ')&&hint.split('.')[0]+'. '}{note}</>}</small>
-      {!required&&<label className="tr-skip"><input type="checkbox" checked={skipped} onChange={e=>{
+      {!required&&<label className="tr-skip"><Toggle checked={skipped} onChange={e=>{
        if(e.target.checked&&form[key]?.trim()&&!window.confirm('Bỏ nội dung mục “'+label+'” khỏi hướng dẫn?'))return;
        update({[key]:e.target.checked?trainingSkip:''});
       }}/> Chưa áp dụng</label>}

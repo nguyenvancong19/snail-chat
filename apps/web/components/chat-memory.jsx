@@ -4,7 +4,7 @@ import {useEffect,useState} from 'react';
 import {api,formatDate} from '../lib/workspace.js';
 import {useDisplayLocale} from '../lib/display-locale.jsx';
 import {Dialog} from './forms.jsx';
-import {Button,Field} from './ui.jsx';
+import { Toggle, Button,Field } from './ui.jsx';
 
 function BehaviorSettings({channel,save}){
   const config=channel.behavior;
@@ -24,13 +24,13 @@ function BehaviorSettings({channel,save}){
       submit={data=>save('agent/behavior',{channel:channel.id,enabled,seconds:enabled?Number(seconds):config.seconds,
         limit:enabled?Number(data.get('limit')):config.limit,dedupe:data.has('dedupe')})}>
       <strong>{channel.name}</strong>
-      <label className="check"><input type="checkbox" checked={enabled} onChange={e=>toggle(e.target.checked)}/> Gom tin nhắn trước khi trả lời</label>
+      <label className="check"><Toggle checked={enabled} onChange={e=>toggle(e.target.checked)}/> Gom tin nhắn trước khi trả lời</label>
       {enabled&&<>
         <Field label="Chờ sau tin cuối (5–20 giây)"><input type="number" min="5" max="20" required value={seconds} onChange={e=>change(e.target.value)}/></Field>
         <Field label="Chờ tối đa từ tin đầu (giây)"><input name="limit" type="number" min={Number(seconds)||5} max="60" required defaultValue={config.limit}/></Field>
         <p className="dim">Gom tối đa 20 tin của một khách. Sau thời gian chờ, Agent bắt đầu soạn câu trả lời. Thay đổi áp dụng cho lượt mới.</p>
       </>}
-      <label className="check"><input type="checkbox" name="dedupe" defaultChecked={config.dedupe}/> Hạn chế nhắc lại thông tin đã trả lời</label>
+      <label className="check"><Toggle name="dedupe" defaultChecked={config.dedupe}/> Hạn chế nhắc lại thông tin đã trả lời</label>
       {!channel.memory.days&&<small>Bật ghi nhớ hội thoại để đối chiếu với các câu trả lời trước.</small>}
     </Dialog>}
   </section>;
@@ -56,7 +56,7 @@ export function MemorySettings({channel,save}){
         <option value="15">{copy('15 ngày')}</option><option value="10">{copy('10 ngày')}</option><option value="0">{copy('Tắt')}</option>
       </select></Field>
       {Object.entries({staff:'Đọc cả lời tư vấn của nhân viên',preferences:'Tóm tắt và ghi nhớ nhu cầu của khách',delivery:'Cho khách chọn lại thông tin giao hàng của đơn gần nhất'}).map(([key,label])=>
-        <label className="check" key={key}><input type="checkbox" name={key} defaultChecked={config[key]}/>{copy(label)}</label>)}
+        <label className="check" key={key}><Toggle name={key} defaultChecked={config[key]}/>{copy(label)}</label>)}
       <p className="dim">{copy('Tóm tắt sử dụng hạn mức AI của Shop. Tắt bộ nhớ sẽ xóa ghi chú và bản tóm tắt. Tin nhắn và đơn hàng vẫn được giữ.')}</p>
     </Dialog>}
   </section></>;
