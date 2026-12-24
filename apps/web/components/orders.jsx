@@ -103,6 +103,7 @@ function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, a
   const [page,setPage]=useState(1),[revision,setRevision]=useState(0),[error,setError]=useState('');
   const [archived,setArchived]=useState(activityTarget?.kind==='orders'&&activityTarget.archived===true),[createOpen,setCreateOpen]=useState(false),[action,setAction]=useState(null);
   const [feedback,setFeedback]=useState(null),[day,setDay]=useState('');
+  const [source,setSource]=useState(''),[delivery,setDelivery]=useState('');
   const [changeCode,setChangeCode]=useState('');
   const [panel,setPanel]=useState(owner&&activityTarget?.kind==='verification'?'buyers':null),[detail,setDetail]=useState(null);
   const focusWorkOrder=useRef(activityTarget?.kind==='orders'&&activityTarget?.openDetail===true);
@@ -131,7 +132,7 @@ function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, a
     }).catch((problem)=>{if(!controller.signal.aborted)setCarrierError(problem.message);});
     return ()=>controller.abort();
   },[owner,carrierPath,carrierRevision]);
-  const query=new URLSearchParams({channel:channel.id,status,code:search,day,page,archived:archived?'1':'0'});
+  const query=new URLSearchParams({channel:channel.id,status,code:search,day,page,source,delivery,archived:archived?'1':'0'});
   const path='orders?'+query;
   useEffect(()=>{setPicked(new Set());setResult(null);},[path]);
   useEffect(()=>{
@@ -212,6 +213,7 @@ function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, a
       refresh={()=>setRevision((value)=>value+1)}/>}
     {panel==='carriers'&&<section className="card bot-workspace-card sf-carriers">
       <h2>{t('carriers')}</h2>
+      {channel.purpose==='sales'&&<p className="dim">Để Agent chốt đơn và shop tự gửi hàng, chọn <strong>Shop tự giao</strong> trong chính sách phí. Bạn có thể lưu phí cố định hoặc miễn phí mà không cần kết nối hãng.</p>}
       {fees?.id===channel.id&&channel.purpose==='sales'&&<FreightPanel key={channel.id} channel={channel.id} saved={fees.policy} ghtkConnected={carriers.some(item=>item.carrier==='ghtk')} carrierRevision={carrierRevision} draftScope={guideScope} stats={fees.stats} onSave={policy=>setFees({...fees,policy})}/>}
       <h3>Kết nối hãng vận chuyển</h3>
       <p className="dim">Mỗi Page có thể kết nối với tài khoản vận chuyển riêng.</p>
@@ -240,10 +242,23 @@ function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, a
       <label htmlFor="order-code">{t('id')}</label>
       <input id="order-code" value={code} maxLength={16} onChange={(event)=>setCode(event.target.value)}/>
       <Button type="submit">{t('findOrder')}</Button>
+      <label htmlFor="order-source">Nguồn đơn</label>
+      <select id="order-source" value={source} onChange={event=>{setSource(event.target.value);setPage(1);}}>
+        <option value="">Tất cả nguồn</option><option value="agent">Agent chốt</option><option value="staff">Shop tạo</option>
+      </select>
+      <label htmlFor="order-delivery">Giao hàng</label>
+      <select id="order-delivery" value={delivery} onChange={event=>{setDelivery(event.target.value);setPage(1);}}>
+        <option value="">Tất cả hình thức</option><option value="self">Shop tự giao</option><option value="carrier">Qua hãng</option>
+      </select>
       <Button aria-pressed={archived} onClick={()=>{setArchived(!archived);setPage(1);}}>{t('hiddenOrders')}</Button>
       {channel.permissions.includes('order:create')&&channel.purpose==='sales'&&<Button variant="primary" onClick={()=>setCreateOpen(true)}>{t('create')}</Button>}
       <Button onClick={()=>setRevision((value)=>value+1)}>{t('refresh')}</Button>
     </form>
+    {result?.stats&&<section className="card order-list-stats" aria-label="Thống kê đơn chính thức">
+      <div><strong>{result.stats.agent}</strong><span>Agent đã chốt</span></div>
+      <div><strong>{result.stats.self}</strong><span>Shop tự giao</span></div>
+      <div><strong>{result.stats.delivered}</strong><span>Đã giao</span></div>
+    </section>}
     <div className="order-status-bar" role="group" aria-label={t('orderFilter')}>
       {['',...orderStatuses].map((value)=><button type="button" key={value}
         aria-pressed={status===value} onClick={()=>{setStatus(value);setPage(1);}}>{t(value||'all')}</button>)}
@@ -282,6 +297,10 @@ function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, a
               <th scope="row">
                 <button type="button" className="order-code-link" onClick={()=>setDetail(order)}>{order.tracking||order.code}</button>
                 {order.tracking&&<small className="dim">{order.code}</small>}
+                <div className="order-source-labels">
+                  {order.bot_created&&<span className="chip">Agent chốt</span>}
+                  {order.deliveryMode==='self'&&<span className="chip">Shop tự giao</span>}
+                </div>
                 <span className="order-state" data-status={order.status}>{(shipment?.label&&copy(shipment.label))||t(order.status)}</span>
                 {order.freight_state&&<small className="dim">{({ready:'Chờ shop gửi',queued:'Đã xếp hàng',sending:'Đang gửi',check:'Cần đối chiếu mã SC-'+order.code,sent:'Đã gửi'})[order.freight_state]} · {order.freight?.carrier?.toUpperCase()}</small>}
                 {owner&&order.freight_state==='check'&&shipment?.bookingHint&&<small className="order-row-warning">{shipment.bookingHint}{shipment.bookingError&&[
@@ -321,7 +340,7 @@ function OrderList({ channel, pendingVerifications=0, refreshWorkspace, owner, a
                     <Button onClick={()=>setAction({order,kind:'edit'})}>{copy("Sửa người nhận")}</Button>}
                   {!order.ghn_next&&(!order.tracking||['cancelled','delivered'].includes(order.status))&&
                     <Button onClick={()=>setAction({order,kind:'archive'})}>{copy("Ẩn đơn")}</Button>}
-                  {!['sending','queued'].includes(order.freight_state)&&!order.ghn_shop&&order.carrier!=='ghn'&&<Button disabled={!carriers.length} onClick={()=>setShipmentOrder(order)}>
+                  {!['sending','queued'].includes(order.freight_state)&&!order.ghn_shop&&order.carrier!=='ghn'&&carriers.length>0&&!(order.deliveryMode==='self'&&order.freight?.carrier==='manual')&&<Button onClick={()=>setShipmentOrder(order)}>
                     {order.shipment?copy("Đồng bộ vận đơn"):copy("Gắn vận đơn")}
                   </Button>}
                   {!order.freight&&ghn?.auto_config&&!order.tracking&&!order.ghn_next&&['new','packing'].includes(order.status)&&

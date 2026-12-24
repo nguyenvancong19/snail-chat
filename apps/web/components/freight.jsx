@@ -7,12 +7,19 @@ import './freight.css';
 const money=n=>new Intl.NumberFormat('vi-VN').format(n)+'đ';
 const initial={mode:'flat',fee:'',freeFrom:0,rules:[],route:'manual',auto:false,cod:true,wrap:0,origin:{},box:{weight:500,length:30,width:20,height:10},note:'KHONGCHOXEMHANG'};
 const modes={flat:'Đồng giá',zone:'Theo tỉnh, thành',tiers:'Theo giá trị đơn',free:'Miễn phí',actual:'Theo báo giá hãng'};
-const routes={manual:'Shop tự xử lý',ghn:'Giao Hàng Nhanh',ghtk:'Giao Hàng Tiết Kiệm',cheapest:'Cước thấp nhất có báo giá',buyer:'Khách chọn GHN hoặc GHTK'};
+const routes={manual:'Shop tự giao',ghn:'Giao Hàng Nhanh',ghtk:'Giao Hàng Tiết Kiệm',cheapest:'Cước thấp nhất có báo giá',buyer:'Khách chọn GHN hoặc GHTK'};
 const numeric=(value,set,max=1000000000,min=0)=><input type="number" min={min} max={max} required value={value} onChange={e=>set(e.target.value===''?'':Number(e.target.value))}/>;
 // Compare the saved policy independently of JSONB key order.
 function policyVersion(value){
  return JSON.stringify(value,(_,item)=>item&&typeof item==='object'&&!Array.isArray(item)
   ?Object.fromEntries(Object.keys(item).sort().map(key=>[key,item[key]])):item);
+}
+
+function warehouseLabel(address){
+ const parts=address.split(',').map(part=>part.trim());
+ const key=part=>part.normalize('NFC').toLowerCase().replace(/\s+/g,' ');
+ return parts.filter((part,i)=>!i||
+  !/^(?:phường|xã|thị trấn)\s+/u.test(key(part))||key(part)!==key(parts[i-1])).join(', ');
 }
 
 function GhtkFeeCheck({channel,weight}){
@@ -124,10 +131,10 @@ export function FreightPanel({channel,saved,stats,onSave,draftScope,ghtkConnecte
      <label className="field">Điểm lấy hàng GHTK
       <select required value={warehouseId} disabled={!warehouses?.length} onChange={e=>update({origin:{address_id:e.target.value}})}>
        <option value="">Chọn điểm lấy hàng</option>
-       {warehouses?.map(item=><option key={item.address_id} value={item.address_id}>{[item.name,item.address].filter(Boolean).join(' · ')}</option>)}
+       {warehouses?.map(item=><option key={item.address_id} value={item.address_id}>{[item.name,warehouseLabel(item.address)].filter(Boolean).join(' · ')}</option>)}
       </select>
      </label>
-     {warehouse&&<small>{warehouse.address}</small>}
+     {warehouse&&<small>{warehouseLabel(warehouse.address)}</small>}
      {!ghtkConnected?<small>Kết nối GHTK cho Page để tải danh sách điểm lấy hàng.</small>:
       warehouseError?<p role="alert" className="formerror">{warehouseError}</p>:
       warehouses===null?<small role="status">Đang tải điểm lấy hàng từ GHTK…</small>:

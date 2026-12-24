@@ -1,3 +1,4 @@
+import {orderDeliveryMode,orderListScope,orderListStats} from './order-list.mjs';
 import {ghtkLookup,ghtkWarehouses,cancelGhtk,printGhtk} from './ghtk.mjs';
 import {listChanges,decide,propose,defaults,outstanding,withStableOrder} from './amendments.mjs';
 import {checkLine,sizeKey} from '../catalog/inventory.mjs';
@@ -64,10 +65,12 @@ export class OrdersController {
 
   @Get()
   async list(@Req() req: AppRequest, @Res() res: Response, @Query('channel') id: string,
-    @Query('day') rawDay?: string, @Query('archived') archived?: string, @Query('status') rawStatus?: string, @Query('before') rawBefore?: string, @Query('code') rawCode?: string, @Query('page') rawPage?: string) {
+    @Query('day') rawDay?: string, @Query('archived') archived?: string, @Query('status') rawStatus?: string, @Query('before') rawBefore?: string, @Query('code') rawCode?: string, @Query('page') rawPage?: string, @Query('source') rawSource?: string, @Query('delivery') rawDelivery?: string) {
     const {channel,plan} = await readOrders(req.actor,string(id,50,{required:true}), 'order:manage');
     const status = rawStatus ? choicesOf(rawStatus,states) : '';
     const code = string(rawCode,16).toUpperCase();
+    const source=rawSource?choicesOf(rawSource,['agent','staff']):'';
+    const delivery=rawDelivery?choicesOf(rawDelivery,['self','carrier']):'';
     const cursor = string(rawBefore,40);
     const before = cursor ? /^(\d{1,15}):([A-F0-9]{16})$/.exec(cursor) : null;
     ensure(!cursor||before,400,'Vị trí phân trang không hợp lệ.');
@@ -75,12 +78,11 @@ export class OrdersController {
     const start=day?Date.parse(day+'T00:00:00+07:00'):null;
     ensure(!day||(/^\d{4}-\d{2}-\d{2}$/.test(day)&&Number.isFinite(start)&&
       new Date(start+7*60*60_000).toISOString().slice(0,10)===day),400,'Ngày tạo đơn không hợp lệ.');
-    const sql=`SELECT code,sku,product_name,quantity,unit_price,items,customer,phone,address,status,tracking,created,updated,history,carrier,shipment,ghn_shop,ghn_next,ghn_error,archived_at,freight_state,freight-'policy'-'ref' AS freight
-      ${req.actor.memberRole==='OWNER'?',bot_created,created_actor':''}
-      FROM shop_orders WHERE channel_id=$1 AND (archived_at IS NOT NULL)=$6 AND ($2='' OR status=$2) AND ($5='' OR code=$5)
-      AND ($7::bigint IS NULL OR (created>=$7 AND created<$7+86400000))
-      AND (created,code)<($3,$4)`;
-    const args=[channel.id,status,before?Number(before[1]):Number.MAX_SAFE_INTEGER,before?.[2]??'',code,archived==='1',start];
+    const scopeArgs=[channel.id,archived==='1',start,code,source,delivery];
+    const sql=`SELECT code,sku,product_name,quantity,unit_price,items,customer,phone,address,status,tracking,created,updated,history,carrier,shipment,ghn_shop,ghn_next,ghn_error,archived_at,freight_state,freight-'policy'-'ref' AS freight,
+      bot_created,(${orderDeliveryMode}) AS "deliveryMode" ${req.actor.memberRole==='OWNER'?',created_actor':''}
+      ${orderListScope} AND ($7='' OR status=$7) AND (created,code)<($8,$9)`;
+    const args=[...scopeArgs,status,before?Number(before[1]):Number.MAX_SAFE_INTEGER,before?.[2]??''];
     const sort='created DESC,code DESC';
     const list=rawPage!==undefined?await readPage(sql,sort,args,pageNumber(rawPage)):null;
     const rows=list?list.items:await all(sql+' ORDER BY '+sort+' LIMIT '+(pageSize+1),...args);
@@ -92,8 +94,9 @@ export class OrdersController {
       }
       return created_actor?{...row,createdBy:displayWorkActor(created_actor)}:row;
     });
+    const stats=list?await get(orderListStats,...scopeArgs):null;
     return json(res,200,{items,next:rows.length>pageSize?last.created+':'+last.code:null,
-      ...(list?{page:list.page,total:list.total}:{}),...(req.actor.memberRole==='OWNER'&&agentIncluded(plan)?{enabled:channel.orders_enabled,aiMode:channel.order_ai_mode,
+      ...(list?{page:list.page,total:list.total,stats}:{}),...(req.actor.memberRole==='OWNER'&&agentIncluded(plan)?{enabled:channel.orders_enabled,aiMode:channel.order_ai_mode,
       templates:channel.order_templates,cases:channel.order_cases}:{})});
   }
 

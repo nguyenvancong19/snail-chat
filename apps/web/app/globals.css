@@ -294,6 +294,12 @@ dialog:has(.order-print-frame){width:min(960px,calc(100vw - 24px))}
 .order-table .order-menu-panel{position:fixed;left:auto}
 .order-code-link{font:inherit;font-weight:750;color:inherit;background:none;border:0;padding:0;white-space:nowrap}
 .order-code-link:hover{text-decoration:underline}
+.order-list-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:12px 0;padding:12px 16px}
+.order-list-stats>div{display:grid;gap:4px;min-width:0}
+.order-list-stats strong{font-size:1.2rem}
+.order-list-stats span{font-size:12px;overflow-wrap:anywhere}
+.order-source-labels{display:flex;flex-wrap:wrap;gap:4px}
+.order-source-labels:not(:empty){margin-top:5px}
 .order-state{display:table;margin-top:5px;padding:2px 6px;border-radius:5px;background:var(--bg,#f1eff7);font-size:11px;font-weight:700;white-space:nowrap}
 .order-state[data-status="delivered"]{color:#148254}
 .order-state[data-status="cancelled"],.order-row-warning{color:#b54554}
