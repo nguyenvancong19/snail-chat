@@ -40,7 +40,8 @@ export function classify(p){
  const name=clean(p.name);
  const tag=clean(p.description?.match(/^Nhóm: ([^\n]+)/iu)?.[1]);
  const group=canonical(tag||families.find(k=>has(name,k))||name.split(' ').slice(0,2).join(' '));
- return {...p,group,nameKey:name,root:group.startsWith('ao ')?'ao':group.startsWith('quan ')?'quan':group};
+ const aliases=(p.description??'').match(/^(?:Tên gọi khác|Bí danh):\s*([^\n]+)/imu)?.[1].split(/[|;]/).map(clean).filter(Boolean)??[];
+ return {...p,group,nameKey:name,aliases,root:group.startsWith('ao ')?'ao':group.startsWith('quan ')?'quan':group};
 }
 const reply=(text,state)=>({action:'reply',route:'private',reply:text,bundle:state});
 // Preserve clause boundaries before folding words. A size belongs only to a
@@ -52,14 +53,14 @@ function sizeTokens(clause){
 
 function checkoutMatches(row,goods,exact,partial=[]){
  if(exact.length)return exact;
- const named=goods.filter(p=>has(row,p.nameKey));
+ const named=goods.filter(p=>has(row,p.nameKey)||p.aliases.includes(row));
  if(named.length)return named;
  if(partial.length)return partial;
  const grouped=goods.filter(p=>p.group!==p.root&&has(row,p.group));
  return grouped.length?grouped:goods.filter(p=>has(row,p.root));
 }
 
-function explicitSizeAnswers(text,products){
+function explicitSizeAnswers(text,products,defaultSku){
  const sizes=new Map(),conflicts=new Set();
  let present=false,unclear=false;
  const goods=products.map(classify);
@@ -72,7 +73,7 @@ function explicitSizeAnswers(text,products){
    const letter=/^(?:(?:thi|lay|cho|minh|toi|em|anh|chi|muon|chon) )*(xxxs|xxs|xs|s|m|l|xl|xxl|xxxl)(?: (?:nhe|nha|a))*$/.exec(suffix);
    if(letter)found.push(sizeKey(letter[1]));
   }
-  const anonymous=goods.length===1&&/^(?:(?:lay|chon|cho|minh|toi|em|anh|chi) )*(?:(?:size|sz|co) )?(?:xxxs|xxs|xs|s|m|l|xl|xxl|xxxl|\d{2,3}|\d{1,4} ?(?:cm|mm|kg|ml))(?: (?:nhe|nha|a))*$/.test(row);
+  const anonymous=(goods.length===1||!!defaultSku)&&/^(?:(?:lay|chon|cho|minh|toi|em|anh|chi) )*(?:(?:size|sz|co) )?(?:xxxs|xxs|xs|s|m|l|xl|xxl|xxxl|\d{2,3}|\d{1,4} ?(?:cm|mm|kg|ml))(?: (?:nhe|nha|a))*$/.test(row);
   if(anonymous&&!found.length)found.push(sizeKey(row.match(/\b(?:xxxs|xxs|xs|s|m|l|xl|xxl|xxxl|\d{2,3})\b/)?.[0]));
   if(!found.length){
    if(/\b(?:size|sz)\b/.test(row)){present=true;unclear=true;}
@@ -84,7 +85,7 @@ function explicitSizeAnswers(text,products){
    unclear=true;continue;
   }
   const matched=checkoutMatches(row,goods,exact);
-  const candidates=matched.length?matched:anonymous?goods:[];
+  const candidates=matched.length?matched:anonymous?goods.filter(p=>!defaultSku||p.sku===defaultSku):[];
   if(found.length!==1||candidates.length!==1){
    unclear=true;
    for(const p of candidates){sizes.delete(p.sku);conflicts.add(p.sku)}
@@ -106,7 +107,8 @@ export function resumeSizeCheckout(text,previous,products){
  if(!lines||!previous.checkoutPending||/[?？]/.test(text)||
     /\b(?:khong|chua|dung|neu|huy|doi|them|bot|thay|tu van|goi y|bao gia|bao nhieu|ton kho|xem|khac|tru|tach|rieng|thoi|can nhac|phan van)\b/.test(clean(text)))return null;
  const goods=lines.map(l=>products.find(p=>p.sku===l.sku)).filter(Boolean);
- const parsed=explicitSizeAnswers(text,goods);
+ const missingSizes=lines.filter(line=>!line.size&&goods.find(p=>p.sku===line.sku)?.size_stock);
+ const parsed=explicitSizeAnswers(text,goods,missingSizes.length===1?missingSizes[0].sku:undefined);
  // Short acknowledgements and unbound size answers still belong to this step.
  if(!parsed.present&&!/^(?:(?:da |vang |ok |uh |um )*(?:da|vang|ok|uh|um)|(?:size |sz |co )?(?:xxxs|xxs|xs|s|m|l|xl|xxl|xxxl|\d{2,3}))$/.test(clean(text)))return null;
  const missing=[],problems=[];
@@ -117,7 +119,7 @@ export function resumeSizeCheckout(text,previous,products){
   const size=parsed.conflicts.has(l.sku)?null:resolveSize(p,want);
   if((p.size_stock&&!size)||!sized(p,l.quantity,size)){
    missing.push(l.sku);
-   if(want)problems.push(l.sku+' không đủ hàng theo size yêu cầu.');
+   if(want)problems.push(p.name+' không đủ hàng size '+want+'.');
    return {...l,size:null};
   }
   return {...l,size};
@@ -127,9 +129,9 @@ export function resumeSizeCheckout(text,previous,products){
  if(missing.length||parsed.unclear||!parsed.present){
   const detail=missing.map(sku=>{
    const p=goods.find(p=>p.sku===sku);
-   return sku+(p?' · '+stockText(p):'');
+   return p?p.name+' · '+stockText(p):sku;
   });
-  return {...reply([problems.join(' '),'Bạn ghi rõ mã và size giúp shop trước khi chốt nhé.',detail.join(' / ')].filter(Boolean).join(' '),state),
+  return {...reply([problems.join(' '),'Bạn chọn size cho món còn thiếu nhé. Nếu chọn nhiều món, ghi tên món cạnh size giúp shop.',detail.join(' / ')].filter(Boolean).join(' '),state),
    cartNotice:true,promptKind:'size_checkout',progressed};
  }
  if(previous.flexOffer||!fits(next,previous.cap))
@@ -235,7 +237,7 @@ function resumeChoice(text,previous,products){
  const label=sizeTokens(norm(text)).reduce((value,token)=>value.replace(clean(token.text),' '),input).trim().replace(/^(?:(?:toi|em|minh|anh|chi|chon|lay|chot|mau|ma|cai|quan|au|ao) )+/,'').replace(/ (?:nhe|a|nha)$/,'');
  const matches=sets.filter(set=>{
   const p=products.find(p=>p.sku===set?.[choice.index]?.sku);
-  return p&&label&&(clean(p.sku)===label||has(clean(p.name),label));
+  return p&&label&&(clean(p.sku)===label||has(clean(p.name),label)||classify(p).aliases.includes(label));
  });
  if(matches.length===1){
   const valid=refreshed.bundle?.sets.find(set=>set[choice.index].sku===matches[0][choice.index].sku);
@@ -271,10 +273,10 @@ export function checkoutSelection(state,products,count){
  const items=[];
  for(const l of lines){
   const p=products.find(p=>p.sku===l.sku);
-  if(!p?.in_stock)return cartNotice(l.sku+' hiện không còn hàng. Bạn muốn bỏ món này hay chọn mẫu khác ạ?');
-  if(p.size_stock&&!l.size)return {...cartNotice('Bạn chọn size cho '+l.sku+' giúp shop nhé. '+stockText(p)),
+  if(!p?.in_stock)return {...cartNotice((p?.name??l.name??l.sku)+' hiện không còn hàng. Bạn muốn bỏ món này hay chọn mẫu khác ạ?'),cartState:state};
+  if(p.size_stock&&!l.size)return {...cartNotice('Bạn chọn size cho '+p.name+' giúp shop nhé. '+stockText(p)),
     bundle:{...state,checkoutPending:true},promptKind:'size_checkout',progressed:!state.checkoutPending};
-  if(!sized(p,l.quantity,l.size))return cartNotice(l.sku+' không đủ hàng theo size đã chọn. '+stockText(p));
+  if(!sized(p,l.quantity,l.size))return {...cartNotice(p.name+' không đủ hàng size '+l.size+'. Bạn chọn size khác nhé. '+stockText(p)),bundle:{...state,checkoutPending:true,sets:[lines.map(row=>row.sku===l.sku?{...row,size:null}:row)]},promptKind:'size_checkout'};
   if(p.price!==l.price){
    const fresh=cartTotal('tổng tiền',[],products,state);
    fresh.reply='Giá vừa thay đổi. Bạn xem lại trước khi đặt nhé.\n'+fresh.reply;
@@ -361,9 +363,39 @@ function selectionTurn(text,products,previous,history){
 }
 
 const listedPurchase=/^(?:(?:da|vay|ok|shop oi) )*(?:(?:em|anh|chi|minh|toi) )?(?:(?:muon|chi|xin) )*(?:dat (?:hang|don|mua)|len don|chot|lay|mua|dat)\b(?: (?:cho|giup))?(?: (?:em|anh|chi|minh|toi))?(?: (?:dung|chi))?/;
+export function checkoutCartReference(text,products,previous){
+ const lines=selectedCart(previous);
+ if(!lines||/[?？|\n;]/.test(text))return null;
+ const raw=norm(text).trim();
+ const head=listedPurchase.exec(raw);
+ if(!head)return null;
+ const input=raw.slice(head[0].length).trim();
+ const tokens=sizeTokens(input);
+ const reference=clean(tokens.reduce((value,token)=>value.replace(token.text,' '),input))
+  .replace(/ (?:di|nhe|nha|a)$/,'');
+ const generic=/^(?:cai|mau|chiec|mon) (?:nay|do|kia|vua chon)$/.test(reference);
+ const match=/^(?:cai |mau |chiec )?(.+?) (?:do|nay|luc nay|vua chon|vua roi)$/.exec(reference);
+ if(!generic&&(!match||/\b(?:khong|chua|neu|hoi|xem|them|doi|bot|thay|gia|bao nhieu|het|con|tu van|goi y|size|sz|co)\b/.test(match[1])))return null;
+ const goods=products.filter(p=>lines.some(l=>l.sku===p.sku)).map(classify);
+ const name=match?.[1]??'';
+ const words=name.split(' ');
+ const candidates=goods.filter(p=>generic||p.nameKey===name||p.aliases.includes(name)||
+  words.every(word=>p.nameKey.split(' ').includes(word)));
+ if(!candidates.length)return null;
+ if(candidates.length>1||new Set(tokens.map(token=>token.size)).size>1){
+  return {...cartNotice('Bạn chọn giúp shop tên mẫu và size muốn lấy nhé. '+candidates.map(p=>p.name).join(' / ')),cartState:previous};
+ }
+ const product=candidates[0],line=lines.find(l=>l.sku===product.sku);
+ const next={...line,size:tokens[0]?.size??line.size};
+ const state={...previous,sets:[[next]],selected:1,stop:true};
+ if(!fits([next],previous.cap))return {...cartNotice('Lựa chọn này chưa khớp ngân sách đã đặt. Bạn xác nhận lại giúp shop nhé.'),cartState:previous};
+ return checkoutSelection(state,products);
+}
+
 export const hasListedPurchase=text=>text.split('\n').some(line=>listedPurchase.test(clean(line)));
 
 export function listedCart(text,products,previous,quoteOnly=false,resolveChoices=true){
+ const goods=products.map(classify);
  const raw=norm(text).replace(/[\u200b-\u200d\ufeff]/g,'').trim();
  // Treat purchase instructions, item rows and the declared count separately.
  // Never resolve a correction by filling missing items from an old offer.
@@ -390,6 +422,12 @@ export function listedCart(text,products,previous,quoteOnly=false,resolveChoices
    }
    if(/^\d+ /.test(tail)&&!/^khong\b/.test(line)){
     row=row.slice(row.search(/\d/));
+    explicit=true;
+   }else if(raw===fragment&&!quoteOnly&&!/[?？|]/.test(text)&&
+       !/\b(?:con khong|con hang|bao nhieu|gia|hoi|tu van|goi y|xem|neu|chua|khong|them|doi|bot|thay)\b/.test(tail)&&
+       goods.some(p=>has(tail,p.group)||has(tail,p.nameKey)||has(tail,clean(p.sku))||
+        p.aliases.some(alias=>has(tail,alias)))){
+    row='1 '+row.replace(listedPurchase,'').trim();
     explicit=true;
    }
   }
@@ -420,7 +458,6 @@ export function listedCart(text,products,previous,quoteOnly=false,resolveChoices
  const priorSet=sets[(previous?.selected??(sets.length===1?1:0))-1];
  const selected=Array.isArray(priorSet)?priorSet.filter(l=>l?.sku):[];
  const items=[];
- const goods=products.map(classify);
  const key=v=>clean(v).replace(/^ao blazer\b/,'blazer').replace(/^quan tay\b/,'quan au');
  for(const [index,part] of parts.entries()){
   const row=part.replace(/\s+(?:nhe|nha|a)[.!]*$/,'').replace(/[.!]+$/,'');
@@ -446,7 +483,7 @@ export function listedCart(text,products,previous,quoteOnly=false,resolveChoices
    return name&&name.split(' ').every(word=>words.includes(word));
   });
   let candidates=checkoutMatches(name,goods,exact,reordered);
-  const size=tokens[0]?.size??(exact.length===1?explicitSizeAnswers(label,exact).sizes.get(exact[0].sku):undefined);
+  let size=tokens[0]?.size??(exact.length===1?explicitSizeAnswers(label,exact).sizes.get(exact[0].sku):undefined);
   if(candidates.length>1){
    const prior=candidates.filter(p=>selected.some(l=>l.sku===p.sku));
    if(prior.length===1)candidates=prior;
@@ -469,8 +506,14 @@ export function listedCart(text,products,previous,quoteOnly=false,resolveChoices
    }
    return clarify('Bạn muốn chọn mẫu nào ở dòng '+(index+1)+'? '+available.slice(0,5).map(p=>p.name+' ('+p.sku+')').join(', '));
   }
-  if(!candidates.length)return clarify('Shop chưa tìm thấy mẫu ở dòng '+(index+1)+'. Bạn gửi mã trên sản phẩm giúp shop nhé.');
+  if(candidates.length===1&&explicit&&!exact.length&&
+     !has(name,candidates[0].nameKey)&&!candidates[0].aliases.includes(name)&&!reordered.includes(candidates[0])){
+   return clarify('Bạn xác nhận giúp shop mẫu '+candidates[0].name+' hay mẫu khác nhé.');
+  }
+  if(!candidates.length)return clarify('Shop chưa tìm thấy mẫu ở dòng '+(index+1)+'. Bạn cho shop biết tên mẫu hoặc màu để kiểm tra nhé.');
   const p=candidates[0];
+  if(!size&&/\b(?:size|sz|co)\b/.test(label))return clarify('Bạn chọn size cho '+p.name+' giúp shop nhé. '+stockText(p));
+  size??=selectedCart(previous)?.find(line=>line.sku===p.sku)?.size;
   if(items.some(i=>i.sku===p.sku))return clarify('Mã '+p.sku+' xuất hiện nhiều lần. Bạn xác nhận lại số lượng và size giúp shop nhé.');
   if(!quoteOnly&&!size&&!explicit)return clarify('Bạn xác nhận giúp shop mã và số lượng từng món muốn đặt nhé.');
   if(!p.in_stock||p.size_stock&&!sized(p,quantity,size))return clarify(p.sku+' không đủ hàng'+(size?' size '+size:'')+'. '+stockText(p));
@@ -481,7 +524,7 @@ export function listedCart(text,products,previous,quoteOnly=false,resolveChoices
  const missing=lines.filter(l=>!l.size&&products.find(p=>p.sku===l.sku)?.size_stock);
  if(missing.length){
   const state={sets:[lines],selected:1,cartAt:Date.now(),checkoutPending:true,cap:previous?.cap};
-  return {...clarify('Bạn chọn size giúp shop trước khi chốt nhé. '+missing.map(l=>l.sku+' · '+stockText(products.find(p=>p.sku===l.sku))).join(' / ')),
+  return {...clarify('Bạn chọn size giúp shop trước khi chốt nhé. '+missing.map(l=>{const p=products.find(p=>p.sku===l.sku);return p.name+' · '+stockText(p);}).join(' / ')),
    bundle:state,promptKind:'size_checkout',progressed:!previous?.checkoutPending};
  }
 
@@ -597,6 +640,8 @@ export async function advise({text,history=[],products,previous,guide='',infer})
  }
  if(previous?.cartAt&&!selectedCart(previous))previous=null;
  if(previous?.reset)history=[];
+ const referenced=checkoutCartReference(text,products,previous);
+ if(referenced)return referenced;
  const sizeCheckout=resumeSizeCheckout(text,previous,products);
  if(sizeCheckout)return sizeCheckout;
  const selection=selectionTurn(text,products,previous,history);

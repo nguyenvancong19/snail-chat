@@ -4,7 +4,7 @@ import {checkoutResponse} from '../orders/checkout-response.mjs';
 import {outstanding} from '../orders/amendments.mjs';
 import {all,get,run} from '../db/store.mjs';
 import {canonicalPhone,deliveryParts,orderCommand,orderReply} from '../orders/order-flow.mjs';
-import {selectedCart, selectedPurchase, resumeSizeCheckout, hasListedPurchase, listedCart} from './bundles.mjs';
+import {selectedCart, selectedPurchase, resumeSizeCheckout, hasListedPurchase, listedCart, checkoutCartReference} from './bundles.mjs';
 import {salesTools,draftCartSnapshot} from './sales-tools.mjs';
 export {activeCart,cartSnapshot,cartPrompt} from './sales-tools.mjs';
 
@@ -73,8 +73,8 @@ export async function syncDraftCart(id,sender){
 export async function continueCheckout(id,sender,text,bundle,templates,proposal=null,cases=[]){
  return checkoutTurn(text,bundle,proposal,{
   current:()=>get('SELECT * FROM order_drafts WHERE channel_id=$1 AND sender_id=$2 AND expires>$3 FOR UPDATE',id,sender,Date.now()),
-  catalog:skus=>skus?all('SELECT sku,name,price,in_stock,size_stock FROM catalog_products WHERE channel_id=$1 AND sku=ANY($2::text[])',id,skus):
-    all('SELECT sku,name,price,in_stock,size_stock FROM catalog_products WHERE channel_id=$1',id),
+  catalog:skus=>skus?all('SELECT sku,name,price,in_stock,size_stock,description FROM catalog_products WHERE channel_id=$1 AND sku=ANY($2::text[])',id,skus):
+    all('SELECT sku,name,price,in_stock,size_stock,description FROM catalog_products WHERE channel_id=$1',id),
   submit:command=>orderReply(id,sender,text,templates,cases,command),
   blocked:code=>outstanding(id,code,'draft'),
   hasCarrierChoice:async()=>(await all('SELECT carrier FROM shop_carriers WHERE channel_id=$1',id)).length!==1,
@@ -183,6 +183,11 @@ export async function checkoutTurn(text,bundle,proposal,{current,catalog,submit,
    }
    // Resolve a reply to the outstanding size prompt before any retry/handoff
    // logic or model call. A complete answer proceeds straight to the draft writer.
+   if(!proposal&&!d&&lines&&!command&&hasListedPurchase(request)){
+     const checked=checkoutCartReference(request,await catalog(lines.map(l=>l.sku)),bundle);
+     if(checked?.action==='buy')proposal=checked;
+     else if(checked)return checked;
+   }
    if(!proposal&&!d&&lines&&bundle.checkoutPending&&command?.kind!=='buy'){
      const checked=resumeSizeCheckout(request,bundle,await catalog(lines.map(l=>l.sku)));
      if(checked?.action==='buy')proposal=checked;
