@@ -643,14 +643,29 @@ function CommentThread({ item, channel, save, activityVersion, focus, onHandled 
   },[result,focus]);
 
   function privateAction(comment) {
-    if(!canReply||channel.platform!=='fb'||!channel.messenger||!channel.privateRepliesEnabled||!comment)return null;
-    if(comment.privateReply==='sent')return <Chip status="replied">{comment.privateReplyAutomatic?copy("Bot đã nhắn riêng"):copy("Đã nhắn riêng")}</Chip>;
+    if(channel.platform!=='fb'||!comment)return null;
+    if(comment.privateReply==='sent')return <Chip status="replied">{copy("Đã nhắn riêng")}</Chip>;
     if(comment.privateReply==='sending')return <Chip status="sending">{copy("Đang nhắn riêng")}</Chip>;
-    if(comment.privateReply==='uncertain')return <Chip status="review">{copy("Kiểm tra tin trong Messenger")}</Chip>;
-    if(!comment.privateReplyInWindow)return null;
+    if(comment.privateReply==='uncertain')return <Chip status="review">{copy("Tin riêng cần đối chiếu")}</Chip>;
+    if(!canReply||!channel.messenger||!channel.privateRepliesEnabled||!comment.privateReplyInWindow)return null;
+    if(comment.privateReplyDraft&&comment.automatic&&(comment.status==='queued'||comment.status==='sending'))
+      return <Chip status="queued">{copy("Tin riêng chờ phản hồi công khai")}</Chip>;
     return <Button variant="subtle" onClick={()=>{setPrivateNotice('');setPrivateTarget(comment);}}>
       {channel.aiToolsEnabled===true&&comment.privateReplyDraft?copy("Duyệt tin nhắn riêng"):copy("Gửi tin nhắn riêng")}
     </Button>;
+  }
+
+  function commentFlowActions(comment) {
+    if(!comment)return null;
+    const publicStatus=comment.automatic
+      ?{queued:'Chờ trả lời công khai',sending:'Đang trả lời công khai',replied:'Đã trả lời công khai',uncertain:'Phản hồi công khai cần đối chiếu'}[comment.status]
+      :null;
+    const privateStatus=privateAction(comment);
+    if(!publicStatus&&!privateStatus)return null;
+    return <div className="comment-flow-actions">
+      {publicStatus&&<Chip status={comment.status}>{copy(publicStatus)}</Chip>}
+      {privateStatus}
+    </div>;
   }
 
   async function changeHandled(comment) {
@@ -666,7 +681,6 @@ function CommentThread({ item, channel, save, activityVersion, focus, onHandled 
   function handledActions(comment) {
     return <>
       {comment.handled&&<Chip status="replied">{copy('Đã xử lý')}</Chip>}
-      {comment.handled==='agent'&&<small>{copy('Agent đã trả lời công khai')}</small>}
       {canReply&&comment.status==='review'&&<Button variant="subtle" disabled={handling} onClick={()=>changeHandled(comment)}>
         {copy(comment.handled==='manual'?'Hoàn tác':'Đánh dấu đã xử lý')}
       </Button>}
@@ -697,8 +711,8 @@ function CommentThread({ item, channel, save, activityVersion, focus, onHandled 
         {original?.status==='review'&&!original.handled&&<><Chip status="review">{t('reviewStatus')}</Chip>
           {canReply&&<Button variant="subtle" aria-pressed={target?.id===original.id} onClick={()=>setSelectedTarget(original.id)}>{t('reply')}</Button>}</>}
         {original&&handledActions(original)}
-        {privateAction(original)}
       </div><p>{result.original.text}</p>
+      {commentFlowActions(original)}
       {channel.aiToolsEnabled===true&&original?.botCategory&&<small className="bot-category">{original.botCategory}</small>}
       {original?.privateReplyError&&<small className="formerror">{original.privateReplyError}</small>}
       {original?.status!=='replied'&&original?.replyError&&<small className="formerror">{original.replyError}</small>}
@@ -721,9 +735,9 @@ function CommentThread({ item, channel, save, activityVersion, focus, onHandled 
             {canReply&&comment.status==='review'&&!comment.handled&&<Button variant="subtle" aria-pressed={target?.id===comment.id}
               onClick={()=>setSelectedTarget(comment.id)}>{t('reply')}</Button>}
             {handledActions(comment)}
-            {privateAction(comment)}
           </header>
           <p>{comment.text}</p>
+          {commentFlowActions(comment)}
           {comment.privateReplyError&&<small className="formerror">{comment.privateReplyError}</small>}
           {channel.aiToolsEnabled===true&&comment.botCategory&&<small className="bot-category">{comment.botCategory}</small>}
           {comment.status!=='replied'&&comment.replyError&&<small className="formerror">{comment.replyError}</small>}

@@ -254,13 +254,31 @@ function UnifiedAgentForm({channel,save,orderManagement,hasGeneralFile}){
       <option value="review" disabled={!channel.messenger}>{copy("Soạn để shop duyệt")}</option>
       <option value="auto" disabled={!channel.messenger}>{copy("Tự động xử lý")}</option>
     </select></Field>
-    <fieldset className="bot-section">
+    <fieldset className="comment-flow-settings">
       <legend>{copy("Phản hồi bình luận Facebook")}</legend>
-      <label className="check"><input type="checkbox" checked={commentPublicReply}
-        onChange={(event)=>setCommentPublicReply(event.target.checked)}/> {copy("Trả lời công khai dưới bình luận")}</label>
-      <label className="check"><input type="checkbox" checked={commentPrivateReply}
-        onChange={(event)=>setCommentPrivateReply(event.target.checked)}/> {copy("Nhắn riêng qua Messenger từ bình luận")}</label>
-      <p className="bot-hint">{copy("Khi Agent chọn dùng cả hai luồng, tin riêng chỉ gửi sau khi Facebook xác nhận đã đăng phản hồi công khai.")}</p>
+      <div className="comment-flow-options">
+        <label className="comment-flow-option">
+          <span><strong>{copy("Trả lời công khai")}</strong>
+            <small>{copy("Đăng phản hồi của Page ngay dưới bình luận.")}</small></span>
+          <input type="checkbox" role="switch" checked={commentPublicReply}
+            onChange={(event)=>setCommentPublicReply(event.target.checked)}/>
+        </label>
+        <label className="comment-flow-option">
+          <span><strong>{copy("Nhắn riêng qua Messenger")}</strong>
+            <small>{copy("Gửi tin nhắn cho người đã bình luận.")}</small></span>
+          <input type="checkbox" role="switch" checked={commentPrivateReply}
+            onChange={(event)=>setCommentPrivateReply(event.target.checked)}/>
+        </label>
+      </div>
+      <p className="bot-hint" role="status">{copy(mode==='off'
+        ?"Agent đang tắt. Các lựa chọn sẽ áp dụng khi bật Agent."
+        :!commentPublicReply&&!commentPrivateReply
+          ?"Agent sẽ bỏ qua bình luận mới."
+          :mode==='review'
+            ?"Phản hồi do Agent soạn sẽ chờ shop duyệt."
+            :commentPublicReply&&commentPrivateReply
+              ?"Khi dùng cả hai luồng, Agent nhắn riêng sau khi Facebook xác nhận phản hồi công khai."
+              :commentPublicReply?"Agent chỉ trả lời công khai.":"Agent chỉ nhắn riêng qua Messenger.")}</p>
     </fieldset>
     {!channel.messenger&&<p className="notice">{copy("Kết nối lại Facebook Page để cấp quyền Messenger.")}</p>}
     {hasGeneralFile!==null&&<p className="bot-hint" role="status">{copy(hasGeneralFile
