@@ -239,6 +239,13 @@ export async function sendFacebookPrivateReply(channel,comment,text,automatic=fa
   ensure(plan?.feature_flags.comments&&plan.feature_flags.messages,403,'Gói hiện tại cần có Tin nhắn và Bình luận.');
   if(automatic){
     ensure(automationAllowed(plan,comment.created),403,automationPauseNote(plan));
+    if(channel.message_bot_policy?.unifiedAgent)ensure(await get(`SELECT 1 FROM channels c
+      JOIN comments m ON m.channel_id=c.id
+      WHERE c.id=$1 AND c.token=$2 AND c.messenger=1 AND c.message_bot_policy=$3::jsonb
+        AND COALESCE(c.message_bot_policy->>'commentPrivateReply','true')='true'
+        AND m.id=$4 AND m.handled_at IS NULL AND m.private_ai_job=$5`,
+      channel.id,channel.token,JSON.stringify(channel.message_bot_policy),comment.id,comment.private_ai_job),
+      409,'Cấu hình hoặc trạng thái bình luận đã thay đổi.');
   }
   const token=validToken(channel);
   const key=comment.facebook_key;
@@ -341,6 +348,7 @@ export async function postBot(channel,mediaId,altId='',legacyId=null) {
     ORDER BY (id=$2) DESC NULLS LAST, scheduled DESC LIMIT 1`,channel.id,legacyId,ids);
 }
 
+const commentFlowsEnabled=policy=>policy.commentPublicReply!==false||policy.commentPrivateReply!==false;
 const agentEnabled=(policy)=>!!(policy?.agentMarkdown||policy?.unifiedAgent)&&['review','auto'].includes(policy.agentMode);
 async function storeComment(c,event) {
   if(c.platform==='fb'&&event.parent)await rememberFacebookCommentLink(c.id,event.media,event.comment,event.parent);
@@ -366,6 +374,7 @@ async function storeComment(c,event) {
   let category=decision.category;
   if(unified&&!blocked){
     if(mode==='off')category='AI agent đang tắt.';
+    else if(!commentFlowsEnabled(policy))category='Các luồng phản hồi bình luận đang tắt.';
     else if(!permitted)category=automationPauseNote(plan);
     else if(!queueEnabled)category='Hàng đợi AI agent chưa được bật.';
     else if(event.reviewOnly)category='Bình luận được đồng bộ để shop kiểm tra.';
@@ -376,7 +385,7 @@ async function storeComment(c,event) {
     uid(),c.id,event.media,rule?.id??null,event.comment,event.author.slice(0,100),text||unavailable,reply?'queued':'review',
     reply,Number(!!reply),created,category,suggestion,blocked);
   if(saved.changes){
-    if(permitted&&queueEnabled&&c.platform==='fb'&&(unified||(messengerEnabled&&c.messenger))&&text&&!blocked&&mode!=='off'&&
+    if(permitted&&queueEnabled&&c.platform==='fb'&&(unified?commentFlowsEnabled(policy):(messengerEnabled&&c.messenger))&&text&&!blocked&&mode!=='off'&&
       (agentEnabled(policy)||['review','auto'].includes(policy?.conversationAi))&&!event.reviewOnly){
       await run('UPDATE comments SET private_ai_job=0 WHERE channel_id=$1 AND remote_id=$2',c.id,event.comment);
     }
@@ -945,13 +954,16 @@ export async function privateCommentAiTick(){
     try{
       const state=await current();
       if(item.agent_public_policy&&item.private_ai_draft){
+        if(item.status!=='replied'||state?.mode!=='auto'||state.policy.commentPrivateReply===false||
+          JSON.stringify(state.policy)!==JSON.stringify(item.agent_public_policy))
+          return await finish(item.private_ai_draft,'Tin nhắn riêng chờ shop kiểm tra.');
         const receipt=await privateReceipt();
-        return await finish(receipt?.status==='sent'?null:item.private_ai_draft,
-          receipt?.status==='sent'?'AI agent đã xử lý cả bình luận và tin nhắn riêng.':
-            'Phản hồi công khai đã được đưa vào hàng đợi. Shop kiểm tra tin nhắn riêng trước khi gửi lại.');
+        if(receipt)return await finish(receipt.status==='sent'?null:item.private_ai_draft);
+        await sendFacebookPrivateReply(state.channel,item,item.private_ai_draft,true,item.private_ai_sku);
+        return await finish(null,'AI agent đã xử lý cả bình luận và tin nhắn riêng.');
       }
       if(!state||state.mode==='off'||state.policy?.version!==2||
-        (state.policy.unifiedAgent&&item.status!=='review')||
+        (state.policy.unifiedAgent&&(item.status!=='review'||!commentFlowsEnabled(state.policy)))||
         (!agentEnabled(state.policy)&&!['review','auto'].includes(state.policy.conversationAi))||item.bot_blocked)return await finish();
       if(!state.policy.unifiedAgent&&await privateReceipt())return await finish();
       const plan=await shopFeatures(state.channel.shop_id);
@@ -974,16 +986,18 @@ export async function privateCommentAiTick(){
       const names={customerName:item.author==='Người xem'?'':item.author,pageName:latest.channel.name};
       const draft=renderBotReply(result.draft??result.reply,names);
       const auto=agent?state.mode==='auto'&&state.policy.agentMode==='auto':result.action==='auto';
-      const both=latest.policy.unifiedAgent&&result.route==='both';
-      const publicReply=both?publicProductInvitation:draft;
-      const stagePublic=(privateDraft,category,keepClaim=false)=>run(`UPDATE comments m
-          SET private_ai_job=CASE WHEN $9 THEN m.private_ai_job ELSE NULL END,private_ai_draft=$7,bot_category=$8,
+      const publicOnly=latest.policy.unifiedAgent&&latest.policy.commentPrivateReply===false;
+      const privateOnly=latest.policy.unifiedAgent&&latest.policy.commentPublicReply===false;
+      const both=latest.policy.unifiedAgent&&!publicOnly&&!privateOnly&&result.route==='both';
+      const publicReply=result.route==='public'?draft:publicProductInvitation;
+      const stagePublic=(privateDraft,category)=>run(`UPDATE comments m
+          SET private_ai_job=NULL,private_ai_draft=$7,bot_category=$8,private_ai_sku=$9,
           bot_suggestion=$3,reply=CASE WHEN $4 THEN $3 ELSE NULL END,
           status=CASE WHEN $4 THEN 'queued' ELSE 'review' END,automatic=$5,automatic_ack=$5,
           agent_public_policy=CASE WHEN $4 THEN $6::jsonb ELSE NULL END
           FROM channels c WHERE m.id=$1 AND m.private_ai_job=$2 AND m.status='review' AND m.handled_at IS NULL AND c.id=m.channel_id
-            AND c.message_bot_policy=$6::jsonb`,id,claim,publicReply,auto,Number(auto),JSON.stringify(latest.policy),privateDraft,category,keepClaim);
-      if(latest.policy.unifiedAgent&&result.route==='public'){
+            AND c.message_bot_policy=$6::jsonb`,id,claim,publicReply,auto,Number(auto),JSON.stringify(latest.policy),privateDraft,category,privateDraft?result.sku??null:null);
+      if(latest.policy.unifiedAgent&&!privateOnly&&(publicOnly||result.route==='public')){
         await stagePublic(null,'AI agent');
         return await finish();
       }
@@ -995,8 +1009,8 @@ export async function privateCommentAiTick(){
         return await finish(draft,'AI agent đã soạn tin nhắn riêng, chờ duyệt.');
       }
       if(both){
-        const staged=await stagePublic(draft,'AI agent đã đưa phản hồi công khai vào hàng đợi, đang gửi tin riêng.',true);
-        if(!staged.changes)return await finish();
+        await stagePublic(renderBotReply(result.reply,names),'AI agent đang chờ Facebook xác nhận phản hồi công khai.');
+        return await finish();
       }
       const receipt=await privateReceipt();
       if(receipt){
@@ -1012,7 +1026,7 @@ export async function privateCommentAiTick(){
         return await finish(draft,error instanceof AppError?error.message:
           'Chưa gửi được tin nhắn riêng. Shop kiểm tra quyền Messenger hoặc trạng thái gửi.');
       }
-      return await finish(null,both?'AI agent đã nhắn riêng. Xem trạng thái phản hồi công khai ở bình luận.':'AI agent đã nhắn riêng.');
+      return await finish(null,'AI agent đã nhắn riêng.');
     }catch(error){
       const latest=await get('SELECT private_ai_draft FROM comments WHERE id=$1 AND private_ai_job=$2',id,claim);
       return await finish(latest?.private_ai_draft??null,error instanceof AppError?error.message:
@@ -1509,8 +1523,9 @@ export async function replyTick(messaging=false) {
           else if(facebookCommentKey(parent)!==item.facebook_key)
             replyError='Facebook đã đăng phản hồi dưới một bình luận khác với bình luận đã chọn.';
         }
-        const updated=await run(`UPDATE comments SET status='replied',reply_sent_at=$3,reply_error=$4,reply=$5
-          WHERE id=$1 AND status='sending' AND reply_claim_until=$2`,id,claimUntil,receipt.sentAt,replyError,item.reply);
+        const updated=await run(`UPDATE comments SET status='replied',reply_sent_at=$3,reply_error=$4,reply=$5,
+          private_ai_job=CASE WHEN $6 AND private_ai_draft IS NOT NULL THEN 0 ELSE private_ai_job END
+          WHERE id=$1 AND status='sending' AND reply_claim_until=$2`,id,claimUntil,receipt.sentAt,replyError,item.reply,!!publicAgentReply&&!replyError);
         if(updated.changes&&receipt.parent)
           await rememberFacebookCommentLink(c.id,item.media_id,receipt.id,parent||receipt.parent,!!parent);
       });

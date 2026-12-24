@@ -242,16 +242,26 @@ function UnifiedAgentForm({channel,save,orderManagement,hasGeneralFile}){
   const policy=channel.messageBotPolicy;
   const [mode,setMode]=useState(policy?.unifiedAgent?policy.agentMode??'off':'off');
   const [markdown,setMarkdown]=useState(()=>legacyAgentGuide(channel));
+  const [commentPublicReply,setCommentPublicReply]=useState(policy?.commentPublicReply!==false);
+  const [commentPrivateReply,setCommentPrivateReply]=useState(policy?.commentPrivateReply!==false);
   const [checkout,setCheckout]=useState(!!channel.ordersEnabled);
   useEffect(()=>setCheckout(!!channel.ordersEnabled),[channel.ordersEnabled]);
   const guide=hasGeneralFile?legacyAgentGuide(channel):markdown;
   return <Dialog inline title={copy("AI agent của Page")} label={copy("Lưu AI agent")}
-    submit={()=>save('bots/agent',{id:channel.id,mode,markdown:guide,checkout:orderManagement?channel.platform==='fb'&&channel.purpose==='sales'&&checkout:undefined})}>
+    submit={()=>save('bots/agent',{id:channel.id,mode,markdown:guide,commentPublicReply,commentPrivateReply,checkout:orderManagement?channel.platform==='fb'&&channel.purpose==='sales'&&checkout:undefined})}>
     <Field label={copy("Chế độ hoạt động")}><select value={mode} onChange={(event)=>setMode(event.target.value)}>
       <option value="off">{copy("Tắt")}</option>
       <option value="review" disabled={!channel.messenger}>{copy("Soạn để shop duyệt")}</option>
       <option value="auto" disabled={!channel.messenger}>{copy("Tự động xử lý")}</option>
     </select></Field>
+    <fieldset className="bot-section">
+      <legend>{copy("Phản hồi bình luận Facebook")}</legend>
+      <label className="check"><input type="checkbox" checked={commentPublicReply}
+        onChange={(event)=>setCommentPublicReply(event.target.checked)}/> {copy("Trả lời công khai dưới bình luận")}</label>
+      <label className="check"><input type="checkbox" checked={commentPrivateReply}
+        onChange={(event)=>setCommentPrivateReply(event.target.checked)}/> {copy("Nhắn riêng qua Messenger từ bình luận")}</label>
+      <p className="bot-hint">{copy("Khi Agent chọn dùng cả hai luồng, tin riêng chỉ gửi sau khi Facebook xác nhận đã đăng phản hồi công khai.")}</p>
+    </fieldset>
     {!channel.messenger&&<p className="notice">{copy("Kết nối lại Facebook Page để cấp quyền Messenger.")}</p>}
     {hasGeneralFile!==null&&<p className="bot-hint" role="status">{copy(hasGeneralFile
       ?"Agent lấy hướng dẫn chung từ các tệp đã lưu ở mục Hướng dẫn chung."

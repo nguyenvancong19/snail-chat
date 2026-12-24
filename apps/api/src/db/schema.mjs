@@ -113,6 +113,7 @@ export const schema = `
   ALTER TABLE comments ADD COLUMN IF NOT EXISTS agent_public_policy JSONB;
   ALTER TABLE comments ADD COLUMN IF NOT EXISTS private_ai_job BIGINT;
   ALTER TABLE comments ADD COLUMN IF NOT EXISTS private_ai_draft TEXT;
+  ALTER TABLE comments ADD COLUMN IF NOT EXISTS private_ai_sku TEXT;
   CREATE INDEX IF NOT EXISTS comments_private_ai_pending ON comments(created) WHERE private_ai_job IS NOT NULL;
   CREATE TABLE IF NOT EXISTS facebook_comment_links (
     channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
