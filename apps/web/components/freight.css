@@ -17,9 +17,9 @@
 .sc-freight .field select{padding-right:32px}
 .sc-freight :focus-visible,.sf-links :focus-visible{outline:2px solid var(--control-accent);outline-offset:3px}
 .sc-freight .check{display:flex;align-items:center;gap:10px;min-height:44px;font-size:14px;line-height:1.5;padding:0;border:0;background:transparent;cursor:pointer}
-.sc-freight .check input{width:18px;height:18px;flex:none;margin:0;accent-color:var(--control-accent)}
+.sc-freight .check:has(> .ui-toggle){width:100%;max-width:640px;justify-content:space-between;gap:16px;overflow-wrap:anywhere}
 .sf-setting{border-block:1px solid var(--line);padding:10px 0 16px}
-.sf-setting p{margin:0 0 0 28px}
+.sf-setting p{margin:0}
 .sf-columns{grid-template-columns:minmax(0,1.7fr) minmax(280px,1fr);gap:clamp(20px,3cqi,40px);padding-block:6px}
 .sf-grid,.sf-links{grid-template-columns:repeat(2,minmax(0,1fr))}
 .sf-rule{grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;align-items:end}
