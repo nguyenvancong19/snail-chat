@@ -100,11 +100,11 @@ export function PageDocuments({title,hint,accept,fieldLabel,files,choices,choose
 
 const guideFiles=new Map([
  ['01-huong-dan-chung.md','general'],['02-tu-van-ban-hang.md','sales'],
- ['03-chinh-sach.md','policy'],['04-cham-soc-sau-ban.md','support'],['05-phong-cach-giao-tiep.md','tone']
+ ['03-chinh-sach.md','policy'],['04-cham-soc-sau-ban.md','support'],['05-phong-cach-giao-tiep.md','tone'],['06-phan-hoi-binh-luan.md','comments']
 ]);
 const agentPurposes=Object.entries({
   general:'Hướng dẫn chung',sales:'Tư vấn và bán hàng',policy:'Chính sách cửa hàng',
-  support:'Chăm sóc sau bán',tone:'Phong cách giao tiếp',
+  support:'Chăm sóc sau bán',tone:'Phong cách giao tiếp',comments:'Phản hồi bình luận',
 });
 
 export function AgentDocuments({channel,onFilesChange,hasLegacyGuide=false}){

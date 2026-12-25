@@ -164,7 +164,7 @@ export class EngagementController {
     ensure(channel.platform==='fb',400,'Chọn Facebook Page.');
     ensure(agentMode==='off'||(messengerEnabled&&channel.messenger),409,'Hãy cấp quyền Messenger cho Page.');
     ensure(body.checkout===undefined||typeof body.checkout==='boolean',400,'Chọn chế độ chốt đơn hợp lệ.');
-    for(const field of ['commentPublicReply','commentPrivateReply']){
+    for(const field of ['commentPublicReply','commentPrivateReply','commentPublicPrice','commentUseName','commentVary']){
       ensure(body[field]===undefined||typeof body[field]==='boolean',400,'Chọn luồng phản hồi bình luận hợp lệ.');
     }
     if(body.checkout)await requireOrderFeature(channel.shop_id);
@@ -175,6 +175,12 @@ export class EngagementController {
       ensure(agentMode==='off'||agentMarkdown||await get('SELECT id FROM agent_documents WHERE channel_id=$1 LIMIT 1',channel.id),
         400,'Nhập hướng dẫn chung hoặc tải lên ít nhất một tệp hướng dẫn.');
       const policy={...editableBotPolicy(current.message_bot_policy),agentMode,agentMarkdown,unifiedAgent:true,
+        commentVary:body.commentVary??current.message_bot_policy?.commentVary??true,
+        commentPublicPrice:body.commentPublicPrice??current.message_bot_policy?.commentPublicPrice??false,
+        commentUseName:body.commentUseName??current.message_bot_policy?.commentUseName??false,
+        commentGuide:string(body.commentGuide??current.message_bot_policy?.commentGuide??'',2000),
+        privateGuide:string(body.privateGuide??current.message_bot_policy?.privateGuide??'',1500),
+        handoffGuide:string(body.handoffGuide??current.message_bot_policy?.handoffGuide??'',1000),
         commentPublicReply:body.commentPublicReply??current.message_bot_policy?.commentPublicReply??true,
         commentPrivateReply:body.commentPrivateReply??current.message_bot_policy?.commentPrivateReply??true};
       await run('UPDATE channels SET message_bot_policy=$2,message_bot_mode=$3,orders_enabled=COALESCE($4,orders_enabled) WHERE id=$1',

@@ -243,13 +243,18 @@ function UnifiedAgentForm({channel,save,orderManagement,hasGeneralFile}){
   const policy=channel.messageBotPolicy;
   const [mode,setMode]=useState(policy?.unifiedAgent?policy.agentMode??'off':'off');
   const [markdown,setMarkdown]=useState(()=>legacyAgentGuide(channel));
+  const [commentOptions,setCommentOptions]=useState(()=>({
+    commentVary:policy?.commentVary!==false,commentPublicPrice:!!policy?.commentPublicPrice,commentUseName:!!policy?.commentUseName,
+    commentGuide:policy?.commentGuide??'',privateGuide:policy?.privateGuide??'',handoffGuide:policy?.handoffGuide??''
+  }));
+  const updateComment=(key,value)=>setCommentOptions(previous=>({...previous,[key]:value}));
   const [commentPublicReply,setCommentPublicReply]=useState(policy?.commentPublicReply!==false);
   const [commentPrivateReply,setCommentPrivateReply]=useState(policy?.commentPrivateReply!==false);
   const [checkout,setCheckout]=useState(!!channel.ordersEnabled);
   useEffect(()=>setCheckout(!!channel.ordersEnabled),[channel.ordersEnabled]);
   const guide=hasGeneralFile?legacyAgentGuide(channel):markdown;
   return <Dialog inline title={copy("AI agent của Page")} label={copy("Lưu AI agent")}
-    submit={()=>save('bots/agent',{id:channel.id,mode,markdown:guide,commentPublicReply,commentPrivateReply,checkout:orderManagement?channel.platform==='fb'&&channel.purpose==='sales'&&checkout:undefined})}>
+    submit={()=>save('bots/agent',{id:channel.id,mode,markdown:guide,...commentOptions,commentPublicReply,commentPrivateReply,checkout:orderManagement?channel.platform==='fb'&&channel.purpose==='sales'&&checkout:undefined})}>
     <Field label={copy("Chế độ hoạt động")}><select value={mode} onChange={(event)=>setMode(event.target.value)}>
       <option value="off">{copy("Tắt")}</option>
       <option value="review" disabled={!channel.messenger}>{copy("Soạn để shop duyệt")}</option>
@@ -280,6 +285,22 @@ function UnifiedAgentForm({channel,save,orderManagement,hasGeneralFile}){
             :commentPublicReply&&commentPrivateReply
               ?"Khi dùng cả hai luồng, Agent nhắn riêng sau khi Facebook xác nhận phản hồi công khai."
               :commentPublicReply?"Agent chỉ trả lời công khai.":"Agent chỉ nhắn riêng qua Messenger.")}</p>
+      <details className="bot-collapsible">
+        <summary>{copy("Huấn luyện phản hồi bình luận")}</summary>
+        <div className="comment-flow-options bot-section">
+          {[[ 'commentPublicPrice','Cho phép công khai giá từ danh mục'],['commentUseName','Gọi tên khách khi phù hợp'],['commentVary','Thay đổi cách diễn đạt theo bình luận']].map(([key,label])=>
+            <label className="comment-flow-option" key={key}><strong>{copy(label)}</strong>
+              <Toggle checked={commentOptions[key]} onChange={e=>updateComment(key,e.target.checked)}/></label>)}
+          {[
+            ['commentGuide','Cách trả lời công khai',2000,'Khi khách khen, cảm ơn đúng chi tiết họ nhắc đến. Khi khách chê, hỏi ngắn gọn vấn đề cần hỗ trợ.'],
+            ['privateGuide','Mở đầu tin nhắn riêng',1500,'Trả lời thẳng câu khách hỏi về sản phẩm trong bài. Tránh hỏi lại thông tin đã có.'],
+            ['handoffGuide','Khi nào cần nhân viên',1000,'Chuyển nhân viên khi khách yêu cầu hoàn tiền hoặc phản ánh giao sai hàng.']
+          ].map(([key,label,limit,hint])=><Field key={key} label={copy(label)}>
+            <textarea rows={3} maxLength={limit} placeholder={copy(hint)} value={commentOptions[key]}
+              onChange={e=>updateComment(key,e.target.value)}/>
+          </Field>)}
+        </div>
+      </details>
     </fieldset>
     {!channel.messenger&&<p className="notice">{copy("Kết nối lại Facebook Page để cấp quyền Messenger.")}</p>}
     {hasGeneralFile!==null&&<p className="bot-hint" role="status">{copy(hasGeneralFile

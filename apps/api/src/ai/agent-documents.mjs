@@ -1,7 +1,7 @@
 import { all, get, run, transaction, uid } from '../db/store.mjs';
 import { choicesOf, ensure, string } from '../http/validation.mjs';
 
-const purposes=['general','sales','policy','support','tone'];
+const purposes=['general','sales','policy','support','tone','comments'];
 
 export function agentDocuments(channelId, includeContent=false) {
   const columns=includeContent?'id,filename,purpose,content,created':'id,filename,purpose,created,char_length(content) AS characters';

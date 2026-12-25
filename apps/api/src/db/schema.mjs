@@ -214,6 +214,14 @@ export const schema = `
     created BIGINT NOT NULL,
     PRIMARY KEY(channel_id,id)
   );
+  DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='agent_documents'::regclass
+      AND conname='agent_documents_purpose_v2') THEN
+      ALTER TABLE agent_documents DROP CONSTRAINT IF EXISTS agent_documents_purpose_check;
+      ALTER TABLE agent_documents ADD CONSTRAINT agent_documents_purpose_v2
+        CHECK(purpose IN ('general','sales','policy','support','tone','comments'));
+    END IF;
+  END $$;
   CREATE TABLE IF NOT EXISTS catalog_files (
     channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
     id TEXT NOT NULL,

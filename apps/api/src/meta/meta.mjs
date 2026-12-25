@@ -11,7 +11,7 @@ import { agentCanAnswer, agentTakeoverNote } from '../workspace/inbox-workflow.m
 import { agentIncluded, automationAllowed, automationPauseNote, shopFeatures, withoutFaqs } from '../billing/plan-features.mjs';
 import { lockBillingShop, requirePageSlot, shopLimits, shopUsage } from '../billing/limits.mjs';
 import { activePage, canSendQueuedReply, ownerOnly, requireShop } from '../shops/tenant.mjs';
-import { publicProductInvitation, runSalesAgent } from '../ai/sales-agent.mjs';
+import { runSalesAgent } from '../ai/sales-agent.mjs';
 import { understandConversation } from '../ai/conversation.mjs';
 import { classifySalesMessage, naturalBuyCommand } from '../orders/order-intent.mjs';
 import {activeCart,cartSnapshot,cartPrompt,continueCheckout,syncDraftCart} from '../ai/checkout-turn.mjs';
@@ -930,8 +930,9 @@ export async function privateCommentAiTick(){
     const claim=Date.now()+120_000;
     const item=await get('UPDATE comments SET private_ai_job=$2 WHERE id=$1 AND private_ai_job<=$3 AND handled_at IS NULL RETURNING *',id,claim,now);
     if(!item)return;
+    let intentLabel='';
     const finish=(draft=item.private_ai_draft,category=null)=>run(`UPDATE comments SET private_ai_job=NULL,private_ai_draft=$3,
-      bot_category=COALESCE($4,bot_category) WHERE id=$1 AND private_ai_job=$2`,id,claim,draft,category);
+      bot_category=COALESCE($4,bot_category) WHERE id=$1 AND private_ai_job=$2`,id,claim,draft,category?intentLabel+category:null);
     async function privateReceipt(){
       return get(`SELECT status FROM facebook_private_replies WHERE channel_id=$1 AND comment_key=$2
         AND status IN ('sent','sending','uncertain')`,item.channel_id,item.facebook_key);
@@ -960,7 +961,7 @@ export async function privateCommentAiTick(){
         const receipt=await privateReceipt();
         if(receipt)return await finish(receipt.status==='sent'?null:item.private_ai_draft);
         await sendFacebookPrivateReply(state.channel,item,item.private_ai_draft,true,item.private_ai_sku);
-        return await finish(null,'AI agent đã xử lý cả bình luận và tin nhắn riêng.');
+        return await finish(null,(item.bot_category?.split(' · ')[0]||'Agent')+' · Đã trả lời công khai và nhắn riêng.');
       }
       if(!state||state.mode==='off'||state.policy?.version!==2||
         (state.policy.unifiedAgent&&(item.status!=='review'||!commentFlowsEnabled(state.policy)))||
@@ -973,9 +974,11 @@ export async function privateCommentAiTick(){
       const agent=agentEnabled(state.policy);
       const result=agent
         ?await runSalesAgent(state.channel,withoutFaqs(state.policy,plan),item.text,{context,type:'comment',
+          customerName:state.policy.commentUseName&&item.author!=='Người xem'&&!/[@0-9{}]/.test(item.author)?item.author:'',
           resolvePhoto:post?.thumbnail?()=>matchCatalogImage(state.channel.id,post.thumbnail):undefined})
         :await understandConversation(state.channel,withoutFaqs(state.policy,plan),item.text,{context,type:'comment',
           manualOnly:state.mode!=='auto'||state.policy.conversationAi!=='auto'});
+      if(result?.category)intentLabel=result.category+' · ';
       if(agent&&result?.action!=='reply')return await finish(null,result?.action==='ignore'?'AI agent bỏ qua':
         result?.reason??'AI agent chưa có phản hồi hợp lệ.');
       if(!result||result.abstain)return await finish();
@@ -989,14 +992,15 @@ export async function privateCommentAiTick(){
       const publicOnly=latest.policy.unifiedAgent&&latest.policy.commentPrivateReply===false;
       const privateOnly=latest.policy.unifiedAgent&&latest.policy.commentPublicReply===false;
       const both=latest.policy.unifiedAgent&&!publicOnly&&!privateOnly&&result.route==='both';
-      const publicReply=result.route==='public'?draft:publicProductInvitation;
+      const publicReply=both?result.publicReply:draft;
+      if(both&&!publicReply)return await finish(null,'Thiếu phản hồi công khai.');
       const stagePublic=(privateDraft,category)=>run(`UPDATE comments m
           SET private_ai_job=NULL,private_ai_draft=$7,bot_category=$8,private_ai_sku=$9,
           bot_suggestion=$3,reply=CASE WHEN $4 THEN $3 ELSE NULL END,
           status=CASE WHEN $4 THEN 'queued' ELSE 'review' END,automatic=$5,automatic_ack=$5,
           agent_public_policy=CASE WHEN $4 THEN $6::jsonb ELSE NULL END
           FROM channels c WHERE m.id=$1 AND m.private_ai_job=$2 AND m.status='review' AND m.handled_at IS NULL AND c.id=m.channel_id
-            AND c.message_bot_policy=$6::jsonb`,id,claim,publicReply,auto,Number(auto),JSON.stringify(latest.policy),privateDraft,category,privateDraft?result.sku??null:null);
+            AND c.message_bot_policy=$6::jsonb`,id,claim,publicReply,auto,Number(auto),JSON.stringify(latest.policy),privateDraft,intentLabel+category,privateDraft?result.sku??null:null);
       if(latest.policy.unifiedAgent&&!privateOnly&&(publicOnly||result.route==='public')){
         await stagePublic(null,'AI agent');
         return await finish();
